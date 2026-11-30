@@ -169,6 +169,8 @@ export interface ElectronIPC {
 }
 
 export interface ElectronAPI {
+  selectionToolbar?: import("../config/toolbarConfig").DesktopToolbarBridge;
+  desktopToolbar?: import("../config/toolbarConfig").DesktopToolbarHostBridge;
   xr?: ElectronXrAPI;
   window: ElectronWindow;
   inputWindow: ElectronInputWindow;

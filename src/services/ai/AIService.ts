@@ -57,7 +57,7 @@ type AIState = {
 const asError = (error: unknown): Error =>
   error instanceof Error ? error : new Error(String(error));
 
-class AIService {
+export class AIService {
   private isExtensionMode: boolean;
   private tabStates: Map<number, AIState> = new Map();
   private client: any;

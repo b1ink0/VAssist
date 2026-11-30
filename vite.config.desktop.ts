@@ -12,6 +12,7 @@ import path from "path";
 import fs from "fs";
 import { vadAssetsPlugin } from "./tools/vite-plugins/vad-assets-plugin";
 import { excludeBackgroundAssetsPlugin } from "./tools/vite-plugins/background-assets-scope-plugin";
+import { selectionHelperDevPlugin } from "./tools/vite-plugins/selection-helper-dev-plugin";
 import {
   createAppAliases,
   createReactPlugin,
@@ -37,6 +38,7 @@ export default defineConfig(({ mode }) => {
     publicDir: "public",
 
     plugins: [
+      selectionHelperDevPlugin(__dirname),
       {
         name: "desktop-xr-client",
         async configureServer() {

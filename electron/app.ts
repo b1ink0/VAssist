@@ -31,7 +31,10 @@ import {
 } from "./main/ipc/llmHandlers";
 import { createRuntimePaths } from "./main/runtime/runtimePaths";
 import { createDevToolsManager } from "./main/system/devTools";
-import { createWindowManager } from "./main/windows/windowManager";
+import {
+  createWindowManager,
+  type WindowState,
+} from "./main/windows/windowManager";
 import { createLiveWallpaperManager } from "./main/windows/liveWallpaperManager";
 import { createTrayShortcutsManager } from "./main/windows/trayShortcutsManager";
 import {
@@ -46,6 +49,7 @@ import { createWhisperCppManager } from "./main/services/whisperCppManager";
 import { createLlamaServerManager } from "./main/services/llamaServerManager";
 import { createLLMBackendManager } from "./main/services/llmBackendManager";
 import { DEFAULT_SERVICE_PORTS } from "../src/config/serviceEndpoints";
+import { createDesktopToolbar } from "./toolbar/desktopToolbarManager";
 import { registerXrHandlers } from "./main/xr/registerXrHandlers";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -60,7 +64,7 @@ const serverBasePath = devServerUrl
   ? path.join(process.cwd(), "electron", "server")
   : path.join(__dirname, "server");
 
-const state = {
+const state: WindowState & { tray: Tray | null } = {
   mainWindow: null,
   avatarWindow: null,
   inputWindow: null,
@@ -108,6 +112,8 @@ const windowManager = createWindowManager({
   liveWallpaper: liveWallpaperManager,
 });
 
+let desktopToolbar: ReturnType<typeof createDesktopToolbar> | undefined;
+
 const trayShortcutsManager = createTrayShortcutsManager({
   app,
   globalShortcut,
@@ -121,6 +127,13 @@ const trayShortcutsManager = createTrayShortcutsManager({
   __dirname,
   state,
   requestDesktopMode: windowManager.requestDesktopMode,
+  toolbar:
+    process.platform === "win32" || process.platform === "darwin"
+      ? {
+          toggle: () => desktopToolbar?.toggleFromTray(),
+          isEnabled: () => desktopToolbar?.isEnabled() ?? false,
+        }
+      : undefined,
 });
 
 const llmBackendManager = createLLMBackendManager({
@@ -210,6 +223,18 @@ const localServerManager = createLocalServerManager({
   setWhisperCppPort: whisperCppManager.setPort,
 });
 
+if (
+  !isElectronTestMode &&
+  (process.platform === "win32" || process.platform === "darwin")
+) {
+  desktopToolbar = createDesktopToolbar({
+    baseDir: __dirname,
+    devServerUrl,
+    getHost: () => state.mainWindow?.webContents,
+    onSync: trayShortcutsManager.syncToolbarTray,
+  });
+}
+
 app.commandLine.appendSwitch("force_high_performance_gpu");
 app.commandLine.appendSwitch("enable-gpu-rasterization");
 app.commandLine.appendSwitch("enable-zero-copy");
@@ -230,6 +255,7 @@ registerUIIPCHandlers({
   process,
   state,
   registerGlobalShortcuts: trayShortcutsManager.registerGlobalShortcuts,
+  getToolbarWindow: () => desktopToolbar?.getWindow(),
   setNativeDevToolsEnabled: devToolsManager.setNativeDevToolsEnabled,
   getNativeDevToolsEnabled: devToolsManager.getNativeDevToolsEnabled,
   switchDesktopMode: windowManager.switchDesktopMode,
@@ -309,6 +335,7 @@ app.whenReady().then(() => {
   if (!isElectronTestMode) {
     trayShortcutsManager.createTray();
   }
+  desktopToolbar?.registerIPCHandlers(ipcMain);
   windowManager.createMainWindow();
 
   app.on("activate", () => {
@@ -326,6 +353,7 @@ app.on("before-quit", (event) => {
 
   event.preventDefault();
   quitCleanupStarted = true;
+  desktopToolbar?.dispose();
   xrHost.dispose();
   pythonServerManager.cleanupBeforeQuit(localServerManager);
   whisperCppManager.cleanupBeforeQuit();

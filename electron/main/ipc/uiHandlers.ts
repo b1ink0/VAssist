@@ -45,6 +45,7 @@ type UIHandlersDeps = {
   app: App;
   process: NodeJS.Process;
   state: WindowState;
+  getToolbarWindow: () => BrowserWindowInstance | undefined;
   registerGlobalShortcuts: (shortcuts: Record<string, unknown>) => void;
   setNativeDevToolsEnabled: (enabled: boolean) => boolean;
   getNativeDevToolsEnabled: () => boolean;
@@ -62,6 +63,7 @@ export function registerUIIPCHandlers({
   process,
   state,
   registerGlobalShortcuts,
+  getToolbarWindow,
   setNativeDevToolsEnabled,
   getNativeDevToolsEnabled,
   switchDesktopMode,
@@ -920,9 +922,11 @@ export function registerUIIPCHandlers({
     state.mainWindow?.webContents.send("chatInput:openContextSettings");
   });
 
+  let chatInputVisibleSnapshot = false;
   ipcMain.on(
     "state:isChatInputVisible",
     (_event: IpcMainEvent, visible: boolean) => {
+      chatInputVisibleSnapshot = visible;
       if (state.inputWindow && state.inputWindow.webContents) {
         state.inputWindow.webContents.send("state:isChatInputVisible", visible);
       }
@@ -937,37 +941,43 @@ export function registerUIIPCHandlers({
       return;
     }
 
-    state.uiThemeMode = mode;
-    console.log(
-      `[Main] Desktop theme changed; forwarding to input window: ${mode}`,
-    );
-
     if (
-      state.inputWindow &&
-      !state.inputWindow.isDestroyed() &&
-      event.sender !== state.inputWindow.webContents
-    ) {
-      state.inputWindow.webContents.send("state:uiThemeMode", mode);
+      event.sender !== state.mainWindow?.webContents &&
+      event.sender !== state.avatarWindow?.webContents &&
+      event.sender !== state.inputWindow?.webContents
+    )
+      return;
+
+    state.uiThemeMode = mode;
+    for (const window of [state.inputWindow, getToolbarWindow()]) {
+      if (
+        window &&
+        !window.isDestroyed() &&
+        event.sender !== window.webContents
+      ) {
+        window.webContents.send("state:uiThemeMode", mode);
+      }
     }
   });
 
   ipcMain.on("state:uiThemeReady", (event: IpcMainEvent) => {
-    if (
-      !state.uiThemeMode ||
-      !state.inputWindow ||
-      state.inputWindow.isDestroyed() ||
-      event.sender !== state.inputWindow.webContents
-    ) {
-      return;
-    }
-
-    console.log(
-      `[Main] Input window requested current desktop theme: ${state.uiThemeMode}`,
+    if (!state.uiThemeMode) return;
+    const window = [state.inputWindow, getToolbarWindow()].find(
+      (window) =>
+        window && !window.isDestroyed() && event.sender === window.webContents,
     );
-    event.sender.send("state:uiThemeMode", state.uiThemeMode);
+    if (window) event.sender.send("state:uiThemeMode", state.uiThemeMode);
   });
 
+  let pendingDropSnapshot: unknown = null;
+  ipcMain.on("chatInput:requestPendingDropData", (event: IpcMainEvent) => {
+    if (event.sender === state.inputWindow?.webContents) {
+      event.sender.send("state:isChatInputVisible", chatInputVisibleSnapshot);
+      event.sender.send("state:pendingDropData", pendingDropSnapshot);
+    }
+  });
   ipcMain.on("state:pendingDropData", (_event: IpcMainEvent, data: unknown) => {
+    pendingDropSnapshot = data;
     if (state.inputWindow && state.inputWindow.webContents) {
       state.inputWindow.webContents.send("state:pendingDropData", data);
     }

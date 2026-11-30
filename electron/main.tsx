@@ -11,6 +11,8 @@ import { prepareVAssistTestRuntime } from "../src/testing/testBridge";
 import { isVAssistTestMode } from "../src/testing/runtime";
 import { installDesktopXrBridge } from "../src/services/xr/DesktopSessionBridge";
 
+import { installDesktopToolbarHost } from "../src/services/desktop/DesktopToolbarHost";
+
 const renderApp = () => {
   const rootElement = document.getElementById("root");
 
@@ -20,7 +22,13 @@ const renderApp = () => {
 
   createRoot(rootElement).render(
     <StrictMode>
-      <App mode="desktop" onStoreReady={installDesktopXrBridge} />
+      <App
+        mode="desktop"
+        onStoreReady={(store) => {
+          installDesktopXrBridge(store);
+          installDesktopToolbarHost(store);
+        }}
+      />
     </StrictMode>,
   );
 };

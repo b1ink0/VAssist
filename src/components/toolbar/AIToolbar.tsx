@@ -38,10 +38,22 @@ import { TranslationLanguages } from "../../config/aiConfig";
 import { PromptConfig } from "../../config/promptConfig";
 import ToolbarButton, { type ToolbarButtonProps } from "./ToolbarButton";
 import ToolbarSection from "./ToolbarSection";
+import { ToolbarSurface } from "./ToolbarSurface";
+import {
+  getToolbarContext,
+  getToolbarTools,
+  getToolbarOrder,
+  toolbarBuiltinIcons,
+  toolbarSummaryOptions,
+  type ToolbarTool,
+  type ToolbarGroup,
+  defaultRewriteTool,
+} from "../../config/toolbarConfig";
 import ToolbarResultPanel from "./ToolbarResultPanel";
 import { Icon } from "../icons";
 import Button from "../ui/Button";
 import Logger from "../../services/common/LoggerService";
+import { useConfigStore } from "../../stores/useConfigStore";
 
 type ToolbarPosition = { x: number; y: number };
 type ToolbarAction = string | null;
@@ -136,6 +148,15 @@ const AIToolbar = () => {
   const [resultPanelActive, setResultPanelActive] = useState(false);
   const [shouldRenderResultPanel, setShouldRenderResultPanel] = useState(false);
   const [isResultPanelClosing, setIsResultPanelClosing] = useState(false);
+  const lastCustomInstruction = useRef("");
+  const [resultTool, setResultTool] = useState<ToolbarTool | null>(null);
+  const [resultIcon, setResultIcon] = useState<string | undefined>();
+  const [resultOption, setResultOption] = useState("");
+  const [summaryOptions, setSummaryOptions] = useState({
+    type: uiConfig.toolbar.summaryType || "tldr",
+    length: uiConfig.toolbar.summaryLength || "medium",
+    format: uiConfig.toolbar.summaryFormat || "plain-text",
+  });
   const [selectedText, setSelectedText] = useState("");
   const [selectedImages, setSelectedImages] = useState<any[]>([]);
   const [selectedAudios, setSelectedAudios] = useState<any[]>([]);
@@ -342,8 +363,8 @@ const AIToolbar = () => {
   /**
    * Check if toolbar is enabled
    */
-  const isEnabled = uiConfig?.enableAIToolbar !== false;
-  const aiToolbarSettings = uiConfig?.aiToolbar as
+  const isEnabled = uiConfig.toolbar.enabled;
+  const aiToolbarSettings = uiConfig.toolbar as
     | { showOnInputFocus?: boolean; showOnImageHover?: boolean }
     | undefined;
   const toolbarPolicy = embedConfig.aiToolbar;
@@ -382,6 +403,22 @@ const AIToolbar = () => {
 
   const isToolbarItemAllowed = useCallback(
     (itemId: VAssistToolbarItemId) => {
+      const context = getToolbarContext(
+        isEditableContent,
+        !!hoveredImageElement || selectedImages.length > 0,
+      );
+      const standalone = {
+        write: "write",
+        dictation: "dictation",
+        "add-to-chat": "chat",
+      } as const;
+      if (
+        itemId in standalone &&
+        !uiConfig.toolbar.groups[context].includes(
+          standalone[itemId as keyof typeof standalone],
+        )
+      )
+        return false;
       if (hiddenToolbarItems.has(itemId)) {
         return false;
       }
@@ -392,13 +429,38 @@ const AIToolbar = () => {
 
       return true;
     },
-    [hiddenToolbarItems, visibleToolbarItems],
+    [
+      hiddenToolbarItems,
+      visibleToolbarItems,
+      uiConfig.toolbar,
+      isEditableContent,
+      hoveredImageElement,
+      selectedImages.length,
+    ],
   );
 
   const getToolbarItemOrder = useCallback(
-    (itemId: VAssistToolbarItemId) =>
-      toolbarItemOrder.get(itemId) ?? Number.MAX_SAFE_INTEGER,
-    [toolbarItemOrder],
+    (itemId: VAssistToolbarItemId) => {
+      if (toolbarItemOrder.size > 0)
+        return toolbarItemOrder.get(itemId) ?? 9999;
+      const group = itemId === "add-to-chat" ? "chat" : itemId.split("-")[0];
+      const order = getToolbarOrder(
+        uiConfig.toolbar,
+        getToolbarContext(
+          isEditableContent,
+          !!hoveredImageElement || selectedImages.length > 0,
+        ),
+      );
+      const index = order.indexOf(`builtin-${group}`);
+      return index >= 0 ? index : (toolbarItemOrder.get(itemId) ?? 9999);
+    },
+    [
+      toolbarItemOrder,
+      uiConfig.toolbar,
+      isEditableContent,
+      hoveredImageElement,
+      selectedImages.length,
+    ],
   );
 
   const orderToolbarButtons = useCallback(
@@ -415,6 +477,13 @@ const AIToolbar = () => {
 
   const renderToolbarSection = useCallback(
     (key: string, buttons: ToolbarRenderableButton[]) => {
+      const context = getToolbarContext(
+        isEditableContent,
+        !!hoveredImageElement || selectedImages.length > 0,
+      );
+      const group = key === "image-analysis" ? "image" : key;
+      if (!uiConfig.toolbar.groups[context].includes(group as ToolbarGroup))
+        return null;
       const orderedButtons = orderToolbarButtons(buttons);
 
       const mainButton = orderedButtons[0];
@@ -431,12 +500,36 @@ const AIToolbar = () => {
           style={{ order: getToolbarItemOrder(mainButton.itemId) }}
           isLoading={isLoading}
           isLightBackground={isLightBackgroundToolbar}
-          mainButton={mainButton.props}
-          subButtons={subButtons.map((button) => button.props)}
+          mainButton={{
+            ...mainButton.props,
+            icon:
+              uiConfig.toolbar.builtinIcons?.[group as ToolbarGroup] ||
+              toolbarBuiltinIcons[group as ToolbarGroup] ||
+              mainButton.props.icon,
+            onClick: (event) => {
+              setResultIcon(
+                uiConfig.toolbar.builtinIcons?.[group as ToolbarGroup] ||
+                  toolbarBuiltinIcons[group as ToolbarGroup] ||
+                  mainButton.props.icon,
+              );
+              mainButton.props.onClick(event);
+            },
+          }}
+          subButtons={subButtons.map((button) => ({
+            ...button.props,
+            onClick: (event) => {
+              setResultIcon(button.props.icon);
+              button.props.onClick(event);
+            },
+          }))}
         />
       );
     },
     [
+      uiConfig.toolbar,
+      isEditableContent,
+      hoveredImageElement,
+      selectedImages.length,
       getToolbarItemOrder,
       isLoading,
       isLightBackgroundToolbar,
@@ -454,12 +547,38 @@ const AIToolbar = () => {
         <ToolbarButton
           key={key}
           {...button.props}
+          icon={
+            uiConfig.toolbar.builtinIcons?.[
+              (key === "add-to-chat" ? "chat" : key) as ToolbarGroup
+            ] ||
+            toolbarBuiltinIcons[
+              (key === "add-to-chat" ? "chat" : key) as ToolbarGroup
+            ] ||
+            button.props.icon
+          }
+          onClick={(event) => {
+            setResultIcon(
+              uiConfig.toolbar.builtinIcons?.[
+                (key === "add-to-chat" ? "chat" : key) as ToolbarGroup
+              ] ||
+                toolbarBuiltinIcons[
+                  (key === "add-to-chat" ? "chat" : key) as ToolbarGroup
+                ] ||
+                button.props.icon,
+            );
+            button.props.onClick(event);
+          }}
           style={{ order: getToolbarItemOrder(button.itemId) }}
           isLightBackground={isLightBackgroundToolbar}
         />
       );
     },
-    [getToolbarItemOrder, isLightBackgroundToolbar, isToolbarItemAllowed],
+    [
+      getToolbarItemOrder,
+      isLightBackgroundToolbar,
+      isToolbarItemAllowed,
+      uiConfig.toolbar.builtinIcons,
+    ],
   );
 
   /**
@@ -637,10 +756,9 @@ const AIToolbar = () => {
     const handleAudioEnd = (event: any) => {
       const { sessionId } = event.detail;
       Logger.log("AIToolbar", "TTS audio ended:", sessionId);
-      // Update speaking state regardless of sessionId match
-      // The event only fires when playback truly ends
-      setIsSpeaking(false);
       if (sessionId === currentSessionId) {
+        setIsSpeaking(false);
+        setIsTTSGenerating(false);
         setCurrentSessionId(null);
       }
     };
@@ -713,6 +831,7 @@ const AIToolbar = () => {
       setCurrentSessionId(sessionId);
       setIsTTSGenerating(true);
 
+      TTSServiceProxy.resetSessionFlags();
       const audioChunks = await TTSServiceProxy.generateChunkedSpeech(
         result,
         null,
@@ -912,7 +1031,13 @@ const AIToolbar = () => {
       const offset = 8;
 
       let x = rect.left;
-      let y = rect.top - toolbarHeight - offset;
+      const above = rect.top - toolbarHeight - offset;
+      const below = rect.bottom + offset;
+      const preferBelow = uiConfig.toolbar.position === "below";
+      let y =
+        preferBelow && below + toolbarHeight <= window.innerHeight
+          ? below
+          : above;
 
       const viewportWidth = window.innerWidth;
 
@@ -930,7 +1055,7 @@ const AIToolbar = () => {
 
       return { x, y };
     },
-    [],
+    [uiConfig.toolbar.position],
   );
 
   /**
@@ -1100,13 +1225,14 @@ const AIToolbar = () => {
       }
 
       setIsVisible(true);
-    }, 150);
+    }, uiConfig.toolbar.appearanceDelayMs ?? 150);
   }, [
     isEnabled,
     getSelection,
     calculatePosition,
     checkEditableContent,
     resultPanelActive,
+    uiConfig.toolbar.appearanceDelayMs,
   ]);
 
   /**
@@ -1321,7 +1447,11 @@ const AIToolbar = () => {
         const toolbarWidth = 150;
 
         let x = rect.left;
-        let y = rect.top - toolbarHeight - 10;
+        let y =
+          uiConfig.toolbar.position === "below" &&
+          rect.bottom + toolbarHeight + 10 <= window.innerHeight
+            ? rect.bottom + 10
+            : rect.top - toolbarHeight - 10;
 
         const viewportWidth = window.innerWidth;
         const viewportHeight = window.innerHeight;
@@ -1347,7 +1477,11 @@ const AIToolbar = () => {
         setHoveredImageElement(null);
 
         setPosition({ x, y });
-        setIsVisible(true);
+        if (selectionTimeoutRef.current)
+          clearTimeout(selectionTimeoutRef.current);
+        selectionTimeoutRef.current = setTimeout(() => {
+          if (getFocusedElement() === target) setIsVisible(true);
+        }, uiConfig.toolbar.appearanceDelayMs ?? 150);
         setAction("dictation");
         setIsEditableContent(true);
         setEditableElement(target);
@@ -1432,7 +1566,11 @@ const AIToolbar = () => {
         const topY = rect.top - toolbarHeight - 10;
         const bottomY = rect.bottom + 10;
 
-        if (topY < 0) {
+        if (
+          (uiConfig.toolbar.position === "below" &&
+            bottomY + toolbarHeight <= window.innerHeight) ||
+          topY < 0
+        ) {
           y = bottomY;
         } else {
           y = topY;
@@ -1456,7 +1594,7 @@ const AIToolbar = () => {
         );
       }
     },
-    [aiToolbarSettings, hoveredImageElement],
+    [aiToolbarSettings, hoveredImageElement, uiConfig.toolbar.position],
   );
 
   /**
@@ -1758,6 +1896,7 @@ const AIToolbar = () => {
   const onSummarizeClick = async (
     summaryType = "tldr",
     skipClearResult = false,
+    overrides?: typeof summaryOptions,
   ) => {
     Logger.log("AIToolbar", "onSummarizeClick START", {
       summaryType,
@@ -1794,8 +1933,8 @@ const AIToolbar = () => {
 
       const options = {
         type: type,
-        format: aiConfig?.aiFeatures?.summarizer?.defaultFormat || "plain-text",
-        length: aiConfig?.aiFeatures?.summarizer?.defaultLength || "medium",
+        format: overrides?.format || summaryOptions.format,
+        length: overrides?.length || summaryOptions.length,
       };
 
       let fullSummary = "";
@@ -1923,6 +2062,11 @@ const AIToolbar = () => {
       await abortPreviousRequest();
     }
 
+    if (resultUpdateRafRef.current !== null) {
+      cancelAnimationFrame(resultUpdateRafRef.current);
+      resultUpdateRafRef.current = null;
+    }
+    pendingResultRef.current = null;
     setHasInserted(false);
     hasInsertedRef.current = false;
     setOriginalContent(null);
@@ -1938,10 +2082,12 @@ const AIToolbar = () => {
     const targetLanguage =
       targetLang ||
       selectedTargetLanguage ||
+      useConfigStore.getState().uiConfig.toolbar.translationLanguage ||
       aiConfig?.aiFeatures?.translator?.defaultTargetLanguage ||
       "en";
 
-    abortControllerRef.current = new AbortController();
+    const translationController = new AbortController();
+    abortControllerRef.current = translationController;
 
     try {
       if (aiConfig?.aiFeatures?.translator?.enabled === false) {
@@ -1989,19 +2135,33 @@ const AIToolbar = () => {
         sourceLanguageForTranslate,
         targetLanguage,
       )) {
-        if (abortControllerRef.current?.signal.aborted) {
+        if (
+          translationController.signal.aborted ||
+          abortControllerRef.current !== translationController
+        ) {
           Logger.log("AIToolbar", "Translate streaming aborted");
           break;
         }
 
         fullTranslation += chunk;
 
-        if (!abortControllerRef.current?.signal.aborted) {
+        if (
+          !(
+            translationController.signal.aborted ||
+            abortControllerRef.current !== translationController
+          )
+        ) {
           setResultThrottled(fullTranslation);
         }
       }
 
-      if (!abortControllerRef.current?.signal.aborted && fullTranslation) {
+      if (
+        !(
+          translationController.signal.aborted ||
+          abortControllerRef.current !== translationController
+        ) &&
+        fullTranslation
+      ) {
         setResult(fullTranslation);
       }
 
@@ -2009,14 +2169,19 @@ const AIToolbar = () => {
     } catch (err: unknown) {
       if (
         (err as { name?: string }).name !== "AbortError" &&
-        !abortControllerRef.current?.signal.aborted
+        !(
+          translationController.signal.aborted ||
+          abortControllerRef.current !== translationController
+        )
       ) {
         Logger.error("AIToolbar", "Translate failed:", err);
         setError("Translation failed: " + getErrorMessage(err));
       }
     } finally {
-      setIsLoading(false);
-      abortControllerRef.current = null;
+      if (abortControllerRef.current === translationController) {
+        setIsLoading(false);
+        abortControllerRef.current = null;
+      }
     }
   };
 
@@ -2434,7 +2599,7 @@ const AIToolbar = () => {
         format: "as-is",
         length: "as-is",
         context:
-          "Fix any grammar errors while maintaining the original tone and style.",
+          "Correct spelling, grammar and punctuation while preserving the original meaning, tone and style. Return only the corrected text.",
       },
       skipClearResult,
     );
@@ -2596,6 +2761,7 @@ const AIToolbar = () => {
    */
   const onCustomRewriteClick = () => {
     Logger.log("AIToolbar", "Custom Rewrite clicked - showing input panel");
+    setResultTool(null);
     setShowWriterInput(!showWriterInput); // Toggle
     setAction("rewrite-custom");
     setResult("");
@@ -2623,6 +2789,7 @@ const AIToolbar = () => {
       customInstructions,
     );
 
+    lastCustomInstruction.current = customInstructions;
     setShowWriterInput(false);
 
     await handleRewrite(
@@ -2785,6 +2952,9 @@ const AIToolbar = () => {
     } else if (action?.startsWith("rewrite-")) {
       const rewriteAction = action.replace("rewrite-", "");
       switch (rewriteAction) {
+        case "custom":
+          await handleCustomRewrite(lastCustomInstruction.current, true);
+          break;
         case "grammar":
           await onFixGrammarClick(true);
           break;
@@ -3534,14 +3704,10 @@ const AIToolbar = () => {
   return (
     <>
       {shouldRender && (
-        <div
+        <ToolbarSurface
           ref={toolbarRef}
-          data-electron-interactive="true"
-          data-testid="ai-toolbar"
           className={cn(
-            "fixed top-0 left-0 flex items-center gap-0.5 p-1 rounded-[20px]",
-            "border shadow-[0_4px_20px_rgba(0,0,0,0.25)] backdrop-blur-xl will-change-transform",
-            "glass-container",
+            "fixed top-0 left-0 will-change-transform",
             isLightBackgroundToolbar && "glass-container-dark",
             isClosing ? "animate-fade-out" : "animate-fade-in",
           )}
@@ -3627,12 +3793,35 @@ const AIToolbar = () => {
           {hasTextSelection &&
             isEditableContent &&
             isRewriterEnabled &&
+            uiConfig.toolbar.groups.editable.includes("grammar") &&
+            isToolbarItemAllowed("rewrite-grammar") && (
+              <ToolbarButton
+                icon={uiConfig.toolbar.builtinIcons?.grammar || "grammar-fix"}
+                label="Fix grammar"
+                actionType="rewrite-grammar"
+                disabled={isLoading}
+                isLoading={isLoading && action === "rewrite-grammar"}
+                style={{
+                  order: getToolbarOrder(uiConfig.toolbar, "editable").indexOf(
+                    "builtin-grammar",
+                  ),
+                }}
+                onClick={() => {
+                  setResultIcon(
+                    uiConfig.toolbar.builtinIcons?.grammar || "grammar-fix",
+                  );
+                  void onFixGrammarClick();
+                }}
+              />
+            )}
+          {hasTextSelection &&
+            isEditableContent &&
+            isRewriterEnabled &&
             renderToolbarSection("rewrite", [
               {
                 itemId: "rewrite-grammar",
                 props: {
-                  icon: "write",
-                  label: "Rewrite",
+                  ...defaultRewriteTool,
                   onClick: () => onFixGrammarClick(resultPanelActive),
                   disabled: !selectedText,
                   isLoading: isLoading && action === "rewrite-grammar",
@@ -3758,19 +3947,6 @@ const AIToolbar = () => {
                   maxLabelWidth: "100px",
                 },
               },
-              {
-                itemId: "rewrite-custom",
-                props: {
-                  icon: "edit",
-                  label: "Custom",
-                  onClick: () => onCustomRewriteClick(),
-                  disabled: !selectedText,
-                  isLoading: false,
-                  actionType: "rewrite-custom",
-                  title: "Custom rewrite with instructions",
-                  maxLabelWidth: "100px",
-                },
-              },
             ])}
 
           {/* Write Button - Only show for editable content */}
@@ -3779,7 +3955,7 @@ const AIToolbar = () => {
             renderToolbarButton("write", {
               itemId: "write",
               props: {
-                icon: "edit",
+                icon: "toolbar-write",
                 label: "Write",
                 onClick: onWriteClick,
                 disabled: false,
@@ -3820,7 +3996,16 @@ const AIToolbar = () => {
                 props: {
                   icon: "note",
                   label: "Summarize",
-                  onClick: () => onSummarizeClick("tldr", resultPanelActive),
+                  onClick: () => {
+                    const settings = useConfigStore.getState().uiConfig.toolbar;
+                    const next = {
+                      type: settings.summaryType || "tldr",
+                      length: settings.summaryLength || "medium",
+                      format: settings.summaryFormat || "plain-text",
+                    };
+                    setSummaryOptions(next);
+                    void onSummarizeClick(next.type, resultPanelActive, next);
+                  },
                   disabled: !selectedText,
                   isLoading: isLoading && action === "summarize-tldr",
                   actionType: "summarize-tldr",
@@ -3959,6 +4144,30 @@ const AIToolbar = () => {
             ])}
 
           {/* Add to Chat button - hide when showing toolbar from input focus (dictation mode) */}
+          {hasTextSelection &&
+            uiConfig.toolbar.groups[
+              getToolbarContext(isEditableContent)
+            ].includes("prompt") &&
+            isToolbarItemAllowed("rewrite-custom") && (
+              <ToolbarButton
+                icon={uiConfig.toolbar.builtinIcons?.prompt || "prompt"}
+                label="Custom command"
+                actionType="rewrite-custom"
+                disabled={isLoading}
+                style={{
+                  order: getToolbarOrder(
+                    uiConfig.toolbar,
+                    getToolbarContext(isEditableContent),
+                  ).indexOf("builtin-prompt"),
+                }}
+                onClick={() => {
+                  setResultIcon(
+                    uiConfig.toolbar.builtinIcons?.prompt || "prompt",
+                  );
+                  onCustomRewriteClick();
+                }}
+              />
+            )}
           {!showingFromInputFocusRef.current &&
             renderToolbarButton("add-to-chat", {
               itemId: "add-to-chat",
@@ -3990,6 +4199,7 @@ const AIToolbar = () => {
               props: {
                 icon: "download",
                 label: "Insert",
+                alwaysShowLabel: true,
                 onClick: (e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -4011,7 +4221,8 @@ const AIToolbar = () => {
               itemId: "undo",
               props: {
                 icon: "undo",
-                label: "",
+                label: "Undo",
+                alwaysShowLabel: true,
                 onClick: (e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -4021,9 +4232,43 @@ const AIToolbar = () => {
                 isLoading: false,
                 actionType: "undo",
                 title: "Restore original text",
-                maxLabelWidth: "0px",
+                maxLabelWidth: "80px",
               },
             })}
+
+          {getToolbarTools(
+            uiConfig.toolbar,
+            getToolbarContext(
+              isEditableContent,
+              !!hoveredImageElement || selectedImages.length > 0,
+            ),
+            false,
+          ).map((tool) => (
+            <ToolbarButton
+              key={tool.id}
+              style={{
+                order: toolbarItemOrder.size
+                  ? 9999
+                  : getToolbarOrder(
+                      uiConfig.toolbar,
+                      getToolbarContext(
+                        isEditableContent,
+                        !!hoveredImageElement || selectedImages.length > 0,
+                      ),
+                    ).indexOf(tool.id),
+              }}
+              hoverColor={tool.hoverColor}
+              icon={tool.icon}
+              label={tool.label}
+              disabled={isLoading || !selectedText}
+              onClick={() => {
+                setResultIcon(tool.icon);
+                setResultTool(tool);
+                setResultOption("");
+                void handleCustomRewrite(tool.instruction);
+              }}
+            />
+          ))}
 
           {/* Redo button - Restore generated text after undo */}
           {!hasInserted &&
@@ -4033,7 +4278,8 @@ const AIToolbar = () => {
               itemId: "redo",
               props: {
                 icon: "redo",
-                label: "",
+                label: "Redo",
+                alwaysShowLabel: true,
                 onClick: (e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -4043,10 +4289,10 @@ const AIToolbar = () => {
                 isLoading: false,
                 actionType: "redo",
                 title: "Restore generated text",
-                maxLabelWidth: "0px",
+                maxLabelWidth: "80px",
               },
             })}
-        </div>
+        </ToolbarSurface>
       )}
 
       {/* Writer Input Panel or Result Panel - shown BELOW toolbar, toolbar stays visible */}
@@ -4244,6 +4490,7 @@ const AIToolbar = () => {
             error={error}
             isLoading={isLoading}
             action={action}
+            {...(resultIcon ? { titleIcon: resultIcon } : {})}
             position={position}
             showAbove={shouldShowPanelAbove}
             isLightBackground={isLightBackgroundPanel}
@@ -4251,10 +4498,65 @@ const AIToolbar = () => {
               isResultPanelClosing ? "animate-fade-out" : "animate-fade-in"
             }
             detectedLanguageName={detectedLanguageName}
-            selectedTargetLanguage={selectedTargetLanguage}
+            selectedTargetLanguage={
+              selectedTargetLanguage ||
+              useConfigStore.getState().uiConfig.toolbar.translationLanguage ||
+              null
+            }
+            resultOptions={
+              action?.startsWith("summarize-")
+                ? (["type", "length", "format"] as const).map((key) => ({
+                    label:
+                      key === "type"
+                        ? "Summary style"
+                        : key === "length"
+                          ? "Summary length"
+                          : "Summary format",
+                    value:
+                      key === "type"
+                        ? action.replace("summarize-", "")
+                        : summaryOptions[key],
+                    options: toolbarSummaryOptions[key],
+                    onChange: (value: string) => {
+                      const next = {
+                        ...summaryOptions,
+                        type: action.replace("summarize-", ""),
+                        [key]: value,
+                      };
+                      setSummaryOptions(next);
+                      void onSummarizeClick(next.type, false, next);
+                    },
+                  }))
+                : action === "rewrite-custom" && resultTool?.options?.length
+                  ? [
+                      {
+                        label: `${resultTool.label} option`,
+                        value: resultOption,
+                        options: [
+                          { value: "", label: "Default" },
+                          ...resultTool.options.map((option) => ({
+                            value: option.id,
+                            label: option.label,
+                          })),
+                        ],
+                        onChange: (value: string) => {
+                          setResultOption(value);
+                          const option = resultTool.options?.find(
+                            (item) => item.id === value,
+                          );
+                          void handleCustomRewrite(
+                            [resultTool.instruction, option?.instruction]
+                              .filter(Boolean)
+                              .join("\n\n"),
+                          );
+                        },
+                      },
+                    ]
+                  : []
+            }
             onTargetLanguageChange={(lang) => {
               setSelectedTargetLanguage(lang);
-              onTranslateClick(lang);
+              onTranslateClick(lang, true, false);
             }}
             aiConfig={aiConfig}
             onRegenerateClick={onRegenerateClick}

@@ -1328,3 +1328,17 @@
     transition: none;
   }
 }
+
+/* Expanded text scrolls above the composer controls. */
+.composer-layout[data-expanded="true"] {
+  padding-bottom: 36px;
+}
+.composer-layout[data-expanded="true"] .composer-textarea {
+  padding-bottom: 6px;
+  height: calc(var(--composer-text-height, 24px) + 14px);
+  max-height: min(164px, calc(30dvh - 36px));
+}
+
+.composer-menu.toolbar-language-popup {
+  max-height: none;
+}

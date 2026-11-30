@@ -39,6 +39,8 @@ declare global {
    * @constant
    */
   const __DESKTOP_MODE__: boolean;
+  const __WINDOWS_MODE__: boolean;
+  const __MACOS_MODE__: boolean;
 
   /**
    * True when building in development mode, false for production

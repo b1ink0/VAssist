@@ -8,31 +8,45 @@
  * - Streaming indicator
  */
 
-import { forwardRef, useRef, useEffect } from "react";
+import { forwardRef, useRef, useEffect, type ReactNode } from "react";
 import { cn } from "../../utils/cn";
 import { Icon } from "../icons";
 import { TranslationLanguages } from "../../config/aiConfig";
 import MarkdownText from "../common/StreamdownMarkdown";
-import StreamingContainer from "../common/StreamingContainer";
 import Button from "../ui/Button";
+import { SettingsThemeContext } from "../settings/SettingsThemeContext";
+import { Select } from "../ui";
+import SettingsScrollArea from "../settings/shared/SettingsScrollArea";
 
 interface ToolbarResultPanelProps {
   result: string;
   error: string;
+  notice?: string;
   isLoading: boolean;
   action: string | null;
   position: { x: number; y: number };
   showAbove?: boolean;
+  inline?: boolean;
+  title?: string;
+  titleIcon?: string;
+  footer?: ReactNode;
   isLightBackground?: boolean;
   animationClass?: string;
   detectedLanguageName?: string | null;
   selectedTargetLanguage?: string | null;
   onTargetLanguageChange?: (lang: string) => void;
+  resultOptions?: {
+    label: string;
+    value: string;
+    options: { value: string; label: string }[];
+    onChange: (value: string) => void;
+  }[];
+  onLanguageMenuOpenChange?: (open: boolean) => void;
   aiConfig?: any;
   isRegenerating?: boolean;
-  onRegenerateClick?: () => void;
+  onRegenerateClick?: (() => void) | undefined;
   copySuccess?: boolean;
-  onCopyClick?: () => void;
+  onCopyClick?: (() => void) | undefined;
   isSpeaking?: boolean;
   isTTSGenerating?: boolean;
   onSpeakerClick?: () => void;
@@ -45,15 +59,22 @@ const ToolbarResultPanel = forwardRef<HTMLDivElement, ToolbarResultPanelProps>(
     {
       result,
       error,
+      notice,
       isLoading,
       action,
       position,
+      inline = false,
+      title,
+      titleIcon,
+      footer,
       showAbove = false, // Whether to show panel above toolbar
       isLightBackground = false,
       animationClass = "", // Animation class to apply (for fade-in/fade-out)
       detectedLanguageName = null,
       selectedTargetLanguage = null,
       onTargetLanguageChange,
+      resultOptions,
+      onLanguageMenuOpenChange,
       aiConfig,
       isRegenerating = false,
       onRegenerateClick,
@@ -84,9 +105,9 @@ const ToolbarResultPanel = forwardRef<HTMLDivElement, ToolbarResultPanelProps>(
         return { icon: "search", label: "Language Detection" };
       if (action === "dictation")
         return { icon: "microphone", label: "Dictation" };
-      if (action === "write") return { icon: "edit", label: "Writer" };
+      if (action === "write") return { icon: "toolbar-write", label: "Writer" };
       if (action?.startsWith("rewrite-"))
-        return { icon: "refresh", label: "Rewrite" };
+        return { icon: "toolbar-rewrite", label: "Rewrite" };
       if (action === "image-describe")
         return { icon: "image", label: "Description" };
       if (action === "image-extract-text")
@@ -129,27 +150,33 @@ const ToolbarResultPanel = forwardRef<HTMLDivElement, ToolbarResultPanelProps>(
         data-ai-toolbar-result="true"
         data-testid="ai-toolbar-result-panel"
         className={cn(
-          "fixed top-0 left-0 w-[380px] p-3 rounded-xl",
+          inline
+            ? "w-full p-3 rounded-xl"
+            : "fixed top-0 left-0 w-[380px] p-3 rounded-xl",
           "border shadow-[0_4px_20px_rgba(0,0,0,0.25)] backdrop-blur-xl",
           "will-change-transform transition-all duration-300 ease-in-out",
           "glass-container",
           isLightBackground && "glass-container-dark",
           animationClass,
         )}
-        style={{
-          transform: showAbove
-            ? `translate(${position.x}px, ${position.y - 310}px)`
-            : `translate(${position.x}px, ${position.y + 48}px)`,
-          zIndex: 999999,
-        }}
+        style={
+          inline
+            ? undefined
+            : {
+                transform: showAbove
+                  ? `translate(${position.x}px, ${position.y - 310}px)`
+                  : `translate(${position.x}px, ${position.y + 48}px)`,
+                zIndex: 999999,
+              }
+        }
       >
         {/* Header with title and controls */}
-        <div className="flex justify-between items-start mb-2">
-          <div className="flex items-center gap-2 flex-1">
+        <div className="flex justify-between items-center gap-2 mb-2">
+          <div className="flex items-center gap-2 flex-1 min-w-0 flex-wrap">
             {/* Action title with icon */}
             <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase opacity-70 text-white">
-              <Icon name={actionInfo.icon} size={14} />
-              <span>{actionInfo.label}</span>
+              <Icon name={titleIcon || actionInfo.icon} size={14} />
+              <span>{title ?? actionInfo.label}</span>
             </div>
 
             {/* Show detected source language for translation with arrow to target (only when not loading) */}
@@ -165,54 +192,91 @@ const ToolbarResultPanel = forwardRef<HTMLDivElement, ToolbarResultPanelProps>(
             )}
 
             {/* Language selector for translation */}
+            {!isLoading &&
+              resultOptions?.map((option) => (
+                <SettingsThemeContext.Provider
+                  key={option.label}
+                  value={isLightBackground ? "dark" : "light"}
+                >
+                  <Select
+                    compact
+                    modal={false}
+                    positionMethod="fixed"
+                    collisionBoundary={[]}
+                    popupClassName="toolbar-language-popup"
+                    positionerClassName="z-[1000001]"
+                    variant={isLightBackground ? "ghost-dark" : "ghost"}
+                    aria-label={option.label}
+                    value={option.value}
+                    options={option.options}
+                    onChange={(event) => option.onChange(event.target.value)}
+                  />
+                </SettingsThemeContext.Provider>
+              ))}
             {action === "translate" && !isLoading && onTargetLanguageChange && (
-              <select
-                data-testid="ai-toolbar-translate-target-select"
-                value={
-                  selectedTargetLanguage ||
-                  aiConfig?.aiFeatures?.translator?.defaultTargetLanguage ||
-                  "en"
-                }
-                onChange={(e) => onTargetLanguageChange(e.target.value)}
-                className="text-[11px] px-2 py-0.5 rounded bg-white/10 border border-white/20 text-white cursor-pointer"
-                onClick={(e) => e.stopPropagation()}
+              <SettingsThemeContext.Provider
+                value={isLightBackground ? "dark" : "light"}
               >
-                {TranslationLanguages.map((lang) => (
-                  <option
-                    key={lang.code}
-                    value={lang.code}
-                    className="bg-gray-900 text-white"
-                  >
-                    {lang.name}
-                  </option>
-                ))}
-              </select>
+                <Select
+                  compact
+                  onOpenChange={(open) => onLanguageMenuOpenChange?.(open)}
+                  modal={false}
+                  positionMethod="fixed"
+                  collisionBoundary={[]}
+                  popupClassName="toolbar-language-popup"
+                  positionerClassName="z-[1000001]"
+                  align="start"
+                  sideOffset={4}
+                  listClassName="min-w-36 max-w-52 h-[min(16rem,calc(100dvh-6rem))] max-h-[min(16rem,calc(100dvh-6rem))]"
+                  variant={isLightBackground ? "ghost-dark" : "ghost"}
+                  aria-label="Translation language"
+                  data-testid="ai-toolbar-translate-target-select"
+                  value={
+                    selectedTargetLanguage ||
+                    aiConfig?.aiFeatures?.translator?.defaultTargetLanguage ||
+                    "en"
+                  }
+                  options={TranslationLanguages.map((lang) => ({
+                    value: lang.code,
+                    label: lang.name,
+                  }))}
+                  onChange={(event) =>
+                    onTargetLanguageChange(event.target.value)
+                  }
+                  className="max-w-32"
+                />
+              </SettingsThemeContext.Provider>
             )}
 
             {/* Regenerate button */}
             {!isLoading && !error && result && onRegenerateClick && (
               <Button
                 variant="unstyled"
+                size="icon"
+                type="button"
                 data-testid="ai-toolbar-result-regenerate"
                 onClick={onRegenerateClick}
                 disabled={isRegenerating}
-                className="w-5 h-5 flex items-center justify-center text-xs rounded-lg border-none bg-transparent opacity-60 cursor-pointer transition-all duration-200 hover:bg-white/10 hover:opacity-100 disabled:opacity-30 disabled:cursor-not-allowed text-white"
+                className="p-0 w-5 h-5 flex items-center justify-center text-xs rounded-lg border-none bg-transparent opacity-60 cursor-pointer transition-all duration-200 hover:bg-white/10 hover:opacity-100 disabled:opacity-30 disabled:cursor-not-allowed text-white"
                 title="Regenerate"
               >
                 <Icon
-                  name={isRegenerating ? "hourglass" : "refresh"}
+                  name={isRegenerating ? "spinner" : "refresh"}
+                  className={isRegenerating ? "animate-spin" : ""}
                   size={16}
                 />
               </Button>
             )}
 
             {/* Copy button */}
-            {!isLoading && !error && result && onCopyClick && (
+            {!isLoading && (!error || inline) && result && onCopyClick && (
               <Button
                 variant="unstyled"
+                size="icon"
+                type="button"
                 data-testid="ai-toolbar-result-copy"
                 onClick={onCopyClick}
-                className="w-5 h-5 flex items-center justify-center text-xs rounded-lg border-none bg-transparent opacity-60 cursor-pointer transition-all duration-200 hover:bg-white/10 hover:opacity-100 text-white"
+                className="p-0 w-5 h-5 flex items-center justify-center text-xs rounded-lg border-none bg-transparent opacity-60 cursor-pointer transition-all duration-200 hover:bg-white/10 hover:opacity-100 text-white"
                 title="Copy to clipboard"
               >
                 <Icon name={copySuccess ? "check" : "clipboard"} size={16} />
@@ -227,15 +291,20 @@ const ToolbarResultPanel = forwardRef<HTMLDivElement, ToolbarResultPanelProps>(
                 action?.startsWith("image-") ||
                 action?.startsWith("improve-") ||
                 action?.startsWith("dictionary-") ||
+                action?.startsWith("rewrite-") ||
+                action === "write" ||
+                action === "translate" ||
                 action === "dictation") &&
               ttsConfig?.enabled &&
               onSpeakerClick && (
                 <Button
                   variant="unstyled"
+                  size="icon"
+                  type="button"
                   data-testid="ai-toolbar-result-speaker"
                   onClick={onSpeakerClick}
                   disabled={false}
-                  className="w-5 h-5 flex items-center justify-center text-xs rounded-lg border-none bg-transparent opacity-60 cursor-pointer transition-all duration-200 hover:bg-white/10 hover:opacity-100 disabled:opacity-30 disabled:cursor-not-allowed text-white"
+                  className="p-0 w-5 h-5 flex items-center justify-center text-xs rounded-lg border-none bg-transparent opacity-60 cursor-pointer transition-all duration-200 hover:bg-white/10 hover:opacity-100 disabled:opacity-30 disabled:cursor-not-allowed text-white"
                   title={
                     isTTSGenerating
                       ? "Cancel TTS generation"
@@ -252,6 +321,7 @@ const ToolbarResultPanel = forwardRef<HTMLDivElement, ToolbarResultPanelProps>(
                           ? "pause"
                           : "speaker"
                     }
+                    className={isTTSGenerating ? "animate-spin" : ""}
                     size={16}
                   />
                 </Button>
@@ -261,23 +331,43 @@ const ToolbarResultPanel = forwardRef<HTMLDivElement, ToolbarResultPanelProps>(
           {/* Close button */}
           <Button
             variant="unstyled"
+            size="icon"
+            type="button"
             data-testid="ai-toolbar-result-close"
             onClick={onClose}
-            className="w-5 h-5 flex items-center justify-center text-xs rounded-xl border-none bg-transparent opacity-60 cursor-pointer transition-all duration-200 hover:bg-white/10 hover:opacity-100 text-white"
+            className="p-0 w-5 h-5 flex items-center justify-center text-xs rounded-xl border-none bg-transparent opacity-60 cursor-pointer transition-all duration-200 hover:bg-white/10 hover:opacity-100 text-white"
           >
             <Icon name="close" size={16} />
           </Button>
         </div>
 
-        {/* Error display */}
+        {notice && !isLoading && (
+          <div
+            role="status"
+            className="flex items-start gap-2 text-[13px] leading-6 text-white/70"
+          >
+            <Icon name="info" size={14} className="mt-1 shrink-0" />
+            <span>{notice}</span>
+          </div>
+        )}
         {error && !isLoading && (
-          <div className="text-[13px] leading-6 text-[#ff6b6b]">{error}</div>
+          <div
+            role="alert"
+            className="flex items-start gap-2 text-[13px] leading-6 text-amber-200/85"
+          >
+            <Icon name="info" size={14} className="mt-1 shrink-0" />
+            <span>{error}</span>
+          </div>
         )}
 
         {/* Show loading/blinking state when waiting for first chunk */}
         {isLoading && !result && !error && (
           <div className="flex items-center gap-2 py-3">
-            <span className="animate-pulse text-white/70 text-xs">●</span>
+            <Icon
+              name="spinner"
+              size={14}
+              className="animate-spin text-white/70"
+            />
             <span className="text-[13px] opacity-70 animate-pulse text-white">
               Generating...
             </span>
@@ -286,30 +376,28 @@ const ToolbarResultPanel = forwardRef<HTMLDivElement, ToolbarResultPanelProps>(
 
         {/* Show result with streaming indicator */}
         {result && (
-          <div
+          <SettingsScrollArea
             ref={contentRef}
-            className="custom-scrollbar"
-            style={{
-              maxHeight: "400px",
-              overflowY: "auto",
-            }}
+            className={inline ? "max-h-[180px]" : "max-h-[400px]"}
+            contentClassName="min-w-0 pr-2"
           >
-            <StreamingContainer autoActivate speed="fast">
+            <div>
               <div>
                 <div className="text-[13px] leading-6 opacity-90 max-w-full overflow-hidden text-white">
                   <MarkdownText text={result} isStreaming={isLoading} />
                 </div>
-                {/* Show streaming indicator while loading */}
-                {isLoading && (
-                  <div className="flex items-center gap-1 mt-2 text-white/50">
-                    <span className="animate-pulse text-xs">●</span>
-                    <span className="text-[11px]">streaming...</span>
-                  </div>
-                )}
               </div>
-            </StreamingContainer>
+            </div>
+          </SettingsScrollArea>
+        )}
+        {/* Show streaming indicator while loading */}
+        {isLoading && !!result && (
+          <div className="flex items-center gap-1 mt-2 text-white/50">
+            <Icon name="spinner" size={12} className="animate-spin" />
+            <span className="text-[11px]">streaming...</span>
           </div>
         )}
+        {footer}
       </div>
     );
   },

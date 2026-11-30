@@ -62,6 +62,7 @@ const formatKeyCombo = (combo: string): string => {
   // Map to display names
   const displayKeys = keys.map((key) => {
     const lowerKey = key.toLowerCase();
+    if (lowerKey === "commandorcontrol") return "Ctrl/Cmd";
     if (lowerKey === "ctrl" || lowerKey === "control") return "Ctrl";
     if (lowerKey === "alt") return "Alt";
     if (lowerKey === "shift") return "Shift";
@@ -119,7 +120,7 @@ const parseKeyEvent = (event: KeyboardEvent): string | null => {
  * @param {boolean} props.isLightBackground - Whether background is light
  * @returns {JSX.Element} Shortcut input component
  */
-const ShortcutInput = ({
+export const ShortcutInput = ({
   value,
   onChange,
   placeholder,
@@ -136,6 +137,12 @@ const ShortcutInput = ({
 
       event.preventDefault();
       event.stopPropagation();
+
+      if (event.key === "Escape") {
+        setIsRecording(false);
+        inputRef.current?.blur();
+        return;
+      }
 
       const combo = parseKeyEvent(event);
       if (combo) {
@@ -172,7 +179,17 @@ const ShortcutInput = ({
       <div
         ref={inputRef}
         tabIndex={disabled ? -1 : 0}
+        role="button"
+        aria-label="Record keyboard shortcut"
+        aria-pressed={isRecording}
         onClick={handleClick}
+        onBlur={() => setIsRecording(false)}
+        onKeyDown={(event) => {
+          if (!isRecording && (event.key === "Enter" || event.key === " ")) {
+            event.preventDefault();
+            setIsRecording(true);
+          }
+        }}
         data-testid={testId}
         className={cn(
           "glass-input",

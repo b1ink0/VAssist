@@ -6,6 +6,7 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { IpcRendererEvent } from "electron";
 import type { XrRendererReply, XrRendererRequest } from "../src/types/xr";
+import { desktopToolbarHost, selectionToolbar } from "./toolbar/toolbarPreload";
 
 type GenericCallback<T = unknown> = (payload: T) => void;
 
@@ -14,7 +15,9 @@ console.log("Preload script is executing!");
 /**
  * Expose protected methods to the renderer process
  */
-contextBridge.exposeInMainWorld("electron", {
+const appBridge = {
+  desktopToolbar: desktopToolbarHost,
+  selectionToolbar,
   xr: {
     browsers: () => ipcRenderer.invoke("xr:browsers"),
     open: (options: import("../src/types/xr").XrLaunchOptions) =>
@@ -409,6 +412,6 @@ contextBridge.exposeInMainWorld("electron", {
         ipcRenderer.removeListener("whisper:setup:complete", subscription);
     },
   },
-});
+};
 
-console.log("Preload script completed, window.electron exposed!");
+contextBridge.exposeInMainWorld("electron", appBridge);

@@ -10,6 +10,10 @@
     "icon": "electron/assets/icon-512.png",
     "extraResources": [
       {
+        "from": "electron/native/selection/build/Release/vassist-selection.exe",
+        "to": "native/selection/vassist-selection.exe"
+      },
+      {
         "from": "electron/native/desktop-host/build/Release/desktop_host.node",
         "to": "native/desktop-host/desktop_host.node"
       },

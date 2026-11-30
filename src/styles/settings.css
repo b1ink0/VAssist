@@ -48,6 +48,9 @@
 }
 .settings-shell {
   container: settings / inline-size;
+}
+.settings-shell,
+.settings-glass {
   background: var(--settings-background);
   border-color: var(--vassist-border-color);
 }
@@ -147,14 +150,19 @@
 }
 
 /* Match the shared glass surfaces; only Floating light requires opacity. */
-.settings-shell:not([data-opaque-light="true"]) {
+:is(.settings-shell, .settings-glass):not(
+  [data-opaque-light="true"],
+  .settings-opaque-light
+) {
   --settings-background: rgba(12, 12, 16, 0.76);
   --settings-field: rgba(255, 255, 255, 0.05);
   color: var(--vassist-inverse-text-primary);
   -webkit-backdrop-filter: blur(20px) saturate(160%);
   backdrop-filter: blur(20px) saturate(160%);
 }
-.settings-shell.settings-light:not([data-opaque-light="true"]) {
+:is(.settings-shell, .settings-glass).settings-light:not(
+    [data-opaque-light="true"]
+  ) {
   --settings-background: rgba(255, 255, 255, 0.12);
   --settings-field: rgba(255, 255, 255, 0.07);
   --vassist-text-primary: rgba(255, 255, 255, 0.96);
@@ -164,12 +172,14 @@
   --vassist-border-strong-color: rgba(255, 255, 255, 0.25);
   --vassist-focus-ring-color: rgba(160, 160, 160, 0.45);
 }
-.settings-shell.settings-android:not([data-opaque-light="true"]) {
+:is(.settings-shell, .settings-glass).settings-android:not(
+    [data-opaque-light="true"]
+  ) {
   --settings-background: rgba(12, 12, 16, 0.56);
   -webkit-backdrop-filter: blur(24px) saturate(160%);
   backdrop-filter: blur(24px) saturate(160%);
 }
-.settings-shell.settings-light.settings-android:not(
+:is(.settings-shell, .settings-glass).settings-light.settings-android:not(
     [data-opaque-light="true"]
   ) {
   --settings-background: rgba(255, 255, 255, 0.14);
@@ -210,21 +220,6 @@
   .settings-page-content {
     animation: none !important;
   }
-}
-
-.settings-control-popup.settings-light {
-  --settings-background: rgba(40, 40, 48, 0.45);
-  --settings-field: rgba(255, 255, 255, 0.07);
-  --vassist-text-primary: rgba(255, 255, 255, 0.96);
-  --vassist-text-secondary: rgba(255, 255, 255, 0.8);
-  --vassist-text-muted: rgba(255, 255, 255, 0.6);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
-}
-.settings-control-popup.settings-dark {
-  --settings-background: rgba(12, 12, 16, 0.78);
-  -webkit-backdrop-filter: blur(20px);
-  backdrop-filter: blur(20px);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -342,6 +337,23 @@
   justify-content: space-between;
 }
 
+.settings-toolbar-tool-row {
+  gap: 4px;
+  padding: 4px 6px;
+}
+
+.settings-shell .settings-toolbar-editor-field {
+  align-items: stretch;
+}
+
+.settings-toolbar-drop-before {
+  box-shadow: inset 0 2px currentColor;
+}
+
+.settings-toolbar-drop-after {
+  box-shadow: inset 0 -2px currentColor;
+}
+
 .settings-disclosure-trigger {
   transition: background-color 140ms;
   outline: none;
@@ -404,4 +416,29 @@
 
 .settings-shell .settings-control-group [data-settings-highlight="true"] {
   border-radius: inherit;
+}
+
+.settings-shell .settings-toolbar-editor-field {
+  align-items: stretch;
+  text-align: left;
+}
+.settings-toolbar-editor-field > div {
+  width: 100%;
+  align-items: stretch;
+}
+.settings-feedback > svg {
+  align-self: center;
+}
+
+.settings-shell
+  .settings-control-group
+  .settings-toolbar-builtin-editor
+  [data-settings-row] {
+  padding: 2px 0;
+}
+.settings-shell
+  .settings-control-group
+  > .settings-toolbar-builtin-editor
+  + [data-settings-row] {
+  border-top: 1px solid var(--vassist-border-color);
 }

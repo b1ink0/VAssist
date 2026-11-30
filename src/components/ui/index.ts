@@ -6,3 +6,4 @@ export { default as Badge } from "./Badge";
 export { default as SettingsRow } from "./SettingsRow";
 export { default as TabBar } from "./TabBar";
 export { Tooltip } from "./Tooltip";
+export { default as ColorPicker } from "./ColorPicker";

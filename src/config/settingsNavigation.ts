@@ -170,7 +170,7 @@ export const settingsPages = [
   },
   {
     id: "tools",
-    label: "Tools & shortcuts",
+    label: "Keyboard shortcuts",
     group: "Application",
     tab: "ui",
     view: "tools",
@@ -195,6 +195,16 @@ export const settingsPages = [
     icon: "desktop-mode",
     keywords:
       "app floating wallpaper separate chat xr vr browser https pairing certificate",
+  },
+  {
+    id: "toolbar",
+    label: "AI Toolbar",
+    group: "Application",
+    tab: "ui",
+    view: "toolbar",
+    icon: "sparkles",
+    keywords:
+      "selection shortcut rewrite editing tools icons backend drag reorder",
   },
   {
     id: "data",
@@ -232,7 +242,7 @@ export function getSettingsPage(
     );
   }
   if (target === "ui.mode") return "desktop";
-  if (target.startsWith("ui.aiToolbar")) return "tools";
+  if (target.startsWith("ui.aiToolbar")) return "toolbar";
   if (target.startsWith("ui.storage") || target.startsWith("ui.developer"))
     return "data";
   return (
@@ -274,7 +284,7 @@ export const settingsSearchFields: {
     target: "tts.accurateLipSync",
   },
   { page: "voice-input", label: "Microphone and recognition language" },
-  { page: "tools", label: "AI toolbar", target: "ui.aiToolbar" },
+  { page: "toolbar", label: "AI toolbar", target: "ui.aiToolbar" },
   { page: "data", label: "Backup and restore", target: "ui.storage" },
   { page: "data", label: "Developer tools", target: "ui.developer" },
 ];

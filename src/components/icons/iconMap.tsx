@@ -3,11 +3,12 @@
  */
 
 import * as HeroIconsSolid from "@heroicons/react/24/solid";
-import * as HeroIconsOutline from "@heroicons/react/24/outline";
+
 import { FaGithub } from "react-icons/fa";
 import { AiFillBulb, AiOutlineLoading3Quarters } from "react-icons/ai";
 import {
   LuAudioLines,
+  LuGripVertical,
   LuScreenShare,
   LuScreenShareOff,
   LuEllipsis,
@@ -15,10 +16,11 @@ import {
   LuPersonStanding,
 } from "react-icons/lu";
 import { HiDotsHorizontal } from "react-icons/hi";
+import { RiEdit2Fill, RiEdit2Line } from "react-icons/ri";
 
 import { BsHeadsetVr, BsIncognito, BsFillLayersFill } from "react-icons/bs";
 import { MdViewInAr } from "react-icons/md";
-import { PiSlidersHorizontal } from "react-icons/pi";
+import { PiSlidersHorizontal, PiCursorTextBold } from "react-icons/pi";
 import {
   TbLayoutSidebarFilled,
   TbLayoutSidebar,
@@ -46,6 +48,9 @@ export const iconMap = {
   edit: HeroIconsSolid.PencilIcon,
   "edit-2": HeroIconsSolid.PencilSquareIcon,
   write: HeroIconsSolid.PencilSquareIcon,
+  "toolbar-write": RiEdit2Fill,
+  "toolbar-rewrite": RiEdit2Line,
+  "grammar-fix": PiCursorTextBold,
   delete: HeroIconsSolid.TrashIcon,
   trash: HeroIconsSolid.TrashIcon,
   "trash-2": HeroIconsSolid.TrashIcon,
@@ -57,7 +62,7 @@ export const iconMap = {
   minus: HeroIconsSolid.MinusIcon,
   zoomIn: HeroIconsSolid.MagnifyingGlassPlusIcon,
   zoomOut: HeroIconsSolid.MagnifyingGlassMinusIcon,
-  loading: HeroIconsOutline.ArrowPathIcon,
+  loading: AiOutlineLoading3Quarters,
   "loading-2": AiOutlineLoading3Quarters,
   success: HeroIconsSolid.CheckCircleIcon,
   "error-status": HeroIconsSolid.XCircleIcon,
@@ -117,6 +122,7 @@ export const iconMap = {
   target: HeroIconsSolid.CursorArrowRippleIcon,
   briefcase: HeroIconsSolid.BriefcaseIcon,
   pin: HeroIconsSolid.MapPinIcon,
+  heart: HeroIconsSolid.HeartIcon,
   star: HeroIconsSolid.StarIcon,
   location: HeroIconsSolid.MapPinIcon,
   empty: HeroIconsSolid.InboxIcon,
@@ -135,14 +141,14 @@ export const iconMap = {
   surprised: HeroIconsSolid.FaceSmileIcon,
   excited: HeroIconsSolid.SparklesIcon,
   pencil: HeroIconsSolid.PencilIcon,
-  hourglass: HeroIconsOutline.ArrowPathIcon,
+  hourglass: AiOutlineLoading3Quarters,
   checkmark: HeroIconsSolid.CheckIcon,
   xmark: HeroIconsSolid.XMarkIcon,
   "arrow-top-right": HeroIconsSolid.ArrowUpRightIcon,
   "arrow-top-left": HeroIconsSolid.ArrowUpLeftIcon,
   "arrow-bottom-right": HeroIconsSolid.ArrowDownRightIcon,
   "arrow-bottom-left": HeroIconsSolid.ArrowDownLeftIcon,
-  spinner: HeroIconsOutline.ArrowPathIcon,
+  spinner: AiOutlineLoading3Quarters,
   ai: HeroIconsSolid.SparklesIcon,
   language: HeroIconsSolid.LanguageIcon,
   "file-text": HeroIconsSolid.DocumentTextIcon,
@@ -163,6 +169,25 @@ export const iconMap = {
   cpu: HeroIconsSolid.CpuChipIcon,
   flag: HeroIconsSolid.FlagIcon,
   copy: HeroIconsSolid.DocumentDuplicateIcon,
+  "drag-handle": LuGripVertical,
+  "tool-bolt": HeroIconsSolid.BoltIcon,
+  "tool-book": HeroIconsSolid.BookOpenIcon,
+  "tool-briefcase": HeroIconsSolid.BriefcaseIcon,
+  "tool-code": HeroIconsSolid.CodeBracketIcon,
+  "tool-envelope": HeroIconsSolid.EnvelopeIcon,
+  "tool-quote": HeroIconsSolid.ChatBubbleBottomCenterTextIcon,
+  "tool-list": HeroIconsSolid.ListBulletIcon,
+  "tool-clipboard": HeroIconsSolid.ClipboardDocumentIcon,
+  "tool-heart": HeroIconsSolid.HeartIcon,
+  "tool-flag": HeroIconsSolid.FlagIcon,
+  "tool-pencil": HeroIconsSolid.PencilSquareIcon,
+  "tool-lightbulb": HeroIconsSolid.LightBulbIcon,
+  "tool-megaphone": HeroIconsSolid.MegaphoneIcon,
+  "tool-chat": HeroIconsSolid.ChatBubbleLeftRightIcon,
+  "tool-academic": HeroIconsSolid.AcademicCapIcon,
+  "tool-paperclip": HeroIconsSolid.PaperClipIcon,
+  "tool-bookmark": HeroIconsSolid.BookmarkIcon,
+  "tool-wand": HeroIconsSolid.SparklesIcon,
   link: HeroIconsSolid.LinkIcon,
   casual: HeroIconsSolid.ChatBubbleLeftRightIcon,
   compress: HeroIconsSolid.ArrowsPointingInIcon,
@@ -175,7 +200,7 @@ export const iconMap = {
   "alert-circle": HeroIconsSolid.ExclamationCircleIcon,
   "hard-drive": HeroIconsSolid.CircleStackIcon,
   clock: HeroIconsSolid.ClockIcon,
-  loader: HeroIconsOutline.ArrowPathIcon,
+  loader: HeroIconsSolid.ArrowPathIcon,
   "refresh-cw": HeroIconsSolid.ArrowPathIcon,
   folder: HeroIconsSolid.FolderIcon,
   help: HeroIconsSolid.QuestionMarkCircleIcon,

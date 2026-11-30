@@ -3,7 +3,7 @@ import type {
   BackgroundFillSettings,
   BackgroundMode,
 } from "../../config/uiConfig";
-import { Select } from "../ui";
+import { ColorPicker, Select } from "../ui";
 import RangeSlider from "../ui/RangeSlider";
 
 const gradientPresets = {
@@ -111,25 +111,23 @@ export default function BackgroundFillControls({
       </label>
 
       {draft.mode === "solid" && (
-        <label className="flex items-center justify-between gap-3 text-xs vassist-text-secondary">
+        <div className="flex items-center justify-between gap-3 text-xs vassist-text-secondary">
           <span>Background color</span>
           <span className="flex items-center gap-2">
             <span>{draft.solidColor.toUpperCase()}</span>
-            <input
-              type="color"
+            <ColorPicker
               aria-label="Background color"
               value={draft.solidColor}
-              onChange={(event) =>
+              onChange={(color) =>
                 updateColor({
                   ...draftRef.current,
-                  solidColor: event.target.value,
+                  solidColor: color,
                 })
               }
               onBlur={() => commit()}
-              className="h-8 w-10 cursor-pointer rounded border border-current/20 bg-transparent p-0.5"
             />
           </span>
-        </label>
+        </div>
       )}
 
       {draft.mode === "gradient" && (
@@ -160,26 +158,24 @@ export default function BackgroundFillControls({
                 ["End color", "gradientEndColor"],
               ] as const
             ).map(([label, key]) => (
-              <label
+              <div
                 key={key}
                 className="flex min-w-0 flex-1 items-center justify-between gap-2 text-xs vassist-text-secondary"
               >
                 <span>{label}</span>
-                <input
-                  type="color"
+                <ColorPicker
                   aria-label={label}
                   value={draft[key]}
-                  onChange={(event) => {
+                  onChange={(color) => {
                     setGradientPreset("custom");
                     updateColor({
                       ...draftRef.current,
-                      [key]: event.target.value,
+                      [key]: color,
                     });
                   }}
                   onBlur={() => commit()}
-                  className="h-8 w-10 cursor-pointer rounded border border-current/20 bg-transparent p-0.5"
                 />
-              </label>
+              </div>
             ))}
           </div>
 

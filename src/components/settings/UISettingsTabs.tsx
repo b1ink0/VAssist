@@ -285,51 +285,6 @@ export const ToolsTab = ({
   isLightBackground,
 }: SharedProps) => (
   <div className="flex min-w-0 flex-col gap-4">
-    <div className="flex flex-col gap-2">
-      <h4 className="settings-group-heading">AI Toolbar</h4>
-      <SettingsRow
-        targetId="ui.aiToolbar.enabled"
-        label="Enable AI Toolbar"
-        description="Show text and image actions such as Summarize and Translate"
-      >
-        <Toggle
-          checked={uiConfig.enableAIToolbar !== false}
-          onChange={(checked) => updateUIConfig("enableAIToolbar", checked)}
-        />
-      </SettingsRow>
-
-      {uiConfig.enableAIToolbar !== false && (
-        <>
-          <SettingsRow
-            targetId="ui.aiToolbar.showOnInputFocus"
-            className="pt-3"
-            label="Show on Input Focus"
-            description="Show toolbar actions when focusing an editable field"
-          >
-            <Toggle
-              checked={uiConfig.aiToolbar?.showOnInputFocus !== false}
-              onChange={(checked) =>
-                updateUIConfig("aiToolbar.showOnInputFocus", checked)
-              }
-            />
-          </SettingsRow>
-          <SettingsRow
-            targetId="ui.aiToolbar.showOnImageHover"
-            className="pt-3"
-            label="Show on Image Hover"
-            description="Show image analysis actions when hovering over images"
-          >
-            <Toggle
-              checked={uiConfig.aiToolbar?.showOnImageHover !== false}
-              onChange={(checked) =>
-                updateUIConfig("aiToolbar.showOnImageHover", checked)
-              }
-            />
-          </SettingsRow>
-        </>
-      )}
-    </div>
-
     {!isAndroid && (
       <div className="flex flex-col gap-3">
         <h4 className="settings-group-heading">Keyboard Shortcuts</h4>

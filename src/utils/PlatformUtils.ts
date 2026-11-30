@@ -2,6 +2,8 @@
  * Platform detection utilities
  */
 
+import { desktopToolbarWindowRole } from "../config/toolbarConfig";
+
 export const isAndroid =
   typeof __ANDROID_MODE__ !== "undefined" && __ANDROID_MODE__;
 
@@ -11,6 +13,10 @@ export const isExtension =
 export const isDesktop =
   typeof __DESKTOP_MODE__ !== "undefined" && __DESKTOP_MODE__;
 
+export const isWindows =
+  typeof __WINDOWS_MODE__ !== "undefined" && __WINDOWS_MODE__;
+export const isMacOS = typeof __MACOS_MODE__ !== "undefined" && __MACOS_MODE__;
+
 export const isEmbed = typeof __EMBED_MODE__ !== "undefined" && __EMBED_MODE__;
 export const isXR = typeof __XR_MODE__ !== "undefined" && __XR_MODE__;
 
@@ -18,6 +24,12 @@ export const isProduction =
   typeof __PROD_MODE__ !== "undefined" && __PROD_MODE__;
 
 export const isDev = !isAndroid && !isExtension && !isDesktop;
+
+export const isDesktopToolbarWindow =
+  isDesktop &&
+  typeof window !== "undefined" &&
+  new URLSearchParams(window.location.search).get("desktop-role") ===
+    desktopToolbarWindowRole;
 
 export const isInputWindow =
   isDesktop &&

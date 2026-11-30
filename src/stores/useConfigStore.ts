@@ -35,6 +35,7 @@ import {
   type UIConfig,
 } from "../config/uiConfig";
 import { isBuiltInBackgroundId } from "../config/backgroundCatalog";
+import { defaultRewriteTool } from "../config/toolbarConfig";
 import { mergeDeep, type ResolvedVAssistEmbedConfig } from "../embed/config";
 import { getEmbedConfig } from "../embed/runtimeStore";
 import Logger from "../services/common/LoggerService";
@@ -474,6 +475,45 @@ export const normalizeUIConfig = (
   return {
     ...DefaultUIConfig,
     ...(savedConfig ?? {}),
+    toolbar: {
+      ...DefaultUIConfig.toolbar,
+      ...savedConfig?.toolbar,
+      schemaVersion: 1,
+      groups:
+        savedConfig?.toolbar?.schemaVersion === 1
+          ? savedConfig.toolbar.groups
+          : {
+              ...DefaultUIConfig.toolbar.groups,
+              ...savedConfig?.toolbar?.groups,
+              editable: [
+                ...new Set([
+                  ...(savedConfig?.toolbar?.groups?.editable ??
+                    DefaultUIConfig.toolbar.groups.editable),
+                  "grammar" as const,
+                  "prompt" as const,
+                ]),
+              ],
+              selection: [
+                ...new Set([
+                  ...(savedConfig?.toolbar?.groups?.selection ??
+                    DefaultUIConfig.toolbar.groups.selection),
+                  "prompt" as const,
+                ]),
+              ],
+            },
+      tools: (savedConfig?.toolbar?.tools ?? DefaultUIConfig.toolbar.tools).map(
+        (tool) =>
+          tool.id === "grammar" &&
+          tool.label === "Fix grammar" &&
+          tool.icon === "check"
+            ? {
+                ...tool,
+                ...defaultRewriteTool,
+                contexts: tool.contexts ?? ["editable"],
+              }
+            : { ...tool, contexts: tool.contexts ?? ["editable"] },
+      ),
+    },
     androidBackground: {
       ...DefaultUIConfig.androidBackground,
       ...(savedAndroidBackground ?? {}),
@@ -553,10 +593,7 @@ export const normalizeUIConfig = (
         ...(savedDesktopMode?.liveWallpaper ?? {}),
       },
     },
-    aiToolbar: {
-      ...DefaultUIConfig.aiToolbar,
-      ...(savedConfig?.aiToolbar ?? {}),
-    },
+
     emotePlayback: {
       ...DefaultUIConfig.emotePlayback,
       ...(savedConfig?.emotePlayback ?? {}),
@@ -908,8 +945,6 @@ const buildConfigsFromSetupData = (setupData: SetupData) => {
       preset: setupData.ui?.position || "bottom-right",
       lastLocation: null,
     },
-    enableAIToolbar:
-      setupData.ui?.enableAIToolbar ?? DefaultUIConfig.enableAIToolbar,
     emotePlayback: {
       ...DefaultUIConfig.emotePlayback,
       showDurationBar: true,
@@ -948,11 +983,11 @@ const applyEmbedUiPolicy = (
   }
 
   if (!embedConfig.features.aiToolbar) {
-    nextUiConfig.enableAIToolbar = false;
+    nextUiConfig.toolbar.enabled = false;
   }
 
-  nextUiConfig.aiToolbar = {
-    ...nextUiConfig.aiToolbar,
+  nextUiConfig.toolbar = {
+    ...nextUiConfig.toolbar,
     showOnInputFocus: embedConfig.aiToolbar.showOnInputFocus,
     showOnImageHover: embedConfig.aiToolbar.showOnImageHover,
   };
@@ -1148,8 +1183,15 @@ const syncDesktopServerForProviders = async (
     ttsConfig?.provider === TTSProviders.DESKTOP_LOCAL;
   const sttUsesDesktopLocal =
     sttConfig?.provider === STTProviders.DESKTOP_LOCAL;
+  const toolbar = useConfigStore.getState().uiConfig.toolbar;
+  const toolbarBackend = aiConfig.remoteProfiles.find(
+    ({ id }) => id === toolbar.backendProfileId,
+  );
+  const toolbarUsesDesktopLocal =
+    toolbar.enabled && toolbarBackend?.provider === AIProviders.DESKTOP_LOCAL;
   const needsDesktopProxy =
     llmUsesDesktopLocal ||
+    toolbarUsesDesktopLocal ||
     ttsUsesDesktopLocal ||
     sttUsesDesktopLocal ||
     (aiConfig.decision.enabled &&
@@ -1307,6 +1349,13 @@ const applyPathUpdate = (kind: ConfigKind, path: string, value: unknown) => {
       uiConfig: setConfigValueAtPath(state.uiConfig, path, value),
     });
     scheduleConfigSave("ui");
+    if (path === "toolbar.enabled" || path === "toolbar.backendProfileId") {
+      void syncDesktopServerForProviders(
+        state.aiConfig,
+        state.ttsConfig,
+        state.sttConfig,
+      );
+    }
     return;
   }
 

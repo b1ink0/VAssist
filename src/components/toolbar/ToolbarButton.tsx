@@ -12,10 +12,11 @@ import { useRef, type CSSProperties } from "react";
 import type { MouseEventHandler } from "react";
 import { cn } from "../../utils/cn";
 import { Icon } from "../icons";
-import { Tooltip } from "../ui";
+import { useConfigStore } from "../../stores/useConfigStore";
 
 export interface ToolbarButtonProps {
   icon: string;
+  hoverColor?: string | undefined;
   loadingIcon?: string;
   label: string;
   onClick: MouseEventHandler<HTMLButtonElement>;
@@ -26,6 +27,7 @@ export interface ToolbarButtonProps {
   title?: string;
   isLightBackground?: boolean;
   maxLabelWidth?: string;
+  alwaysShowLabel?: boolean;
   testId?: string;
   style?: CSSProperties;
   onMouseEnterButton?: MouseEventHandler<HTMLButtonElement>;
@@ -34,6 +36,7 @@ export interface ToolbarButtonProps {
 
 const ToolbarButton = ({
   icon,
+  hoverColor,
   loadingIcon = "spinner",
   label,
   onClick,
@@ -42,13 +45,20 @@ const ToolbarButton = ({
   actionType = "summarize", // 'summarize', 'translate', 'image', 'chat'
   className = "",
   title = "",
-  isLightBackground: _isLightBackground = false,
-  maxLabelWidth = "100px",
+  maxLabelWidth = "200px",
+  alwaysShowLabel = false,
   testId,
   style,
   onMouseEnterButton,
   onMouseLeaveButton,
 }: ToolbarButtonProps) => {
+  const configuredColor = useConfigStore(
+    (state) =>
+      state.uiConfig.toolbar.hoverColors?.[
+        actionType.split("-")[0] || actionType
+      ],
+  );
+  hoverColor = hoverColor || configuredColor;
   const buttonRef = useRef<HTMLButtonElement | null>(null);
   const labelRef = useRef<HTMLSpanElement | null>(null);
 
@@ -57,11 +67,13 @@ const ToolbarButton = ({
       onMouseEnterButton(e);
     }
 
+    if (hoverColor) e.currentTarget.style.backgroundColor = hoverColor + "4d";
     const label = labelRef.current;
     const button = buttonRef.current;
 
-    if (label && button) {
+    if (label && button && !alwaysShowLabel) {
       label.style.maxWidth = maxLabelWidth;
+      label.style.marginLeft = "0.375rem";
       button.style.paddingLeft = "0.75rem";
       button.style.paddingRight = "0.75rem";
     }
@@ -72,13 +84,15 @@ const ToolbarButton = ({
       onMouseLeaveButton(e);
     }
 
-    if (isLoading) return;
+    if (hoverColor) e.currentTarget.style.backgroundColor = "";
+    if (isLoading || alwaysShowLabel) return;
 
     const label = labelRef.current;
     const button = buttonRef.current;
 
     if (label && button) {
       label.style.maxWidth = "0";
+      label.style.marginLeft = "0";
       button.style.paddingLeft = "";
       button.style.paddingRight = "";
     }
@@ -140,56 +154,57 @@ const ToolbarButton = ({
   };
 
   return (
-    <Tooltip
-      content={title || label}
-      variant={_isLightBackground ? "dark" : "default"}
+    <button
+      ref={buttonRef}
+      aria-label={label || title}
+      title={title || undefined}
+      data-testid={
+        testId ||
+        (actionType
+          ? `ai-toolbar-button-${actionType.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
+          : undefined)
+      }
+      onClick={onClick}
+      disabled={disabled}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
+      className={cn(
+        "flex shrink-0 items-center justify-center",
+        "border-none text-base",
+        "transition-all duration-300 ease-in-out",
+        "min-w-8 px-2",
+        "h-8 rounded-2xl bg-transparent opacity-80 hover:opacity-100",
+        getHoverBgClass(),
+        disabled ? "opacity-40 cursor-not-allowed" : "cursor-pointer",
+        "text-white",
+        className,
+      )}
+      style={style}
     >
-      <button
-        ref={buttonRef}
-        data-testid={
-          testId ||
-          (actionType
-            ? `ai-toolbar-button-${actionType.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`
-            : undefined)
-        }
-        onClick={onClick}
-        disabled={disabled}
-        onMouseEnter={handleMouseEnter}
-        onMouseLeave={handleMouseLeave}
+      <span
         className={cn(
-          "flex items-center justify-center gap-1.5",
-          "border-none text-base",
-          "transition-all duration-300 ease-in-out",
-          "min-w-8 px-2",
-          "h-8 rounded-2xl bg-transparent opacity-80 hover:opacity-100",
-          getHoverBgClass(),
-          disabled ? "opacity-40 cursor-not-allowed" : "cursor-pointer",
-          "text-white",
-          className,
+          "flex shrink-0 items-center justify-center transition-opacity duration-200",
+          isLoading && "animate-spin",
         )}
-        style={style}
       >
-        <span
-          className={cn(
-            "inline-block transition-opacity duration-200",
-            isLoading && "animate-spin",
-          )}
-        >
-          <Icon
-            name={isLoading ? loadingIcon : icon}
-            size={16}
-            context="toolbar"
-          />
-        </span>
-        <span
-          ref={labelRef}
-          className="text-[13px] font-medium whitespace-nowrap overflow-hidden transition-all duration-300 ease-in-out"
-          style={{ maxWidth: isLoading ? maxLabelWidth : "0", opacity: 1 }}
-        >
-          {label}
-        </span>
-      </button>
-    </Tooltip>
+        <Icon
+          name={isLoading ? loadingIcon : icon}
+          size={16}
+          context="toolbar"
+        />
+      </span>
+      <span
+        ref={labelRef}
+        className="text-[13px] font-medium whitespace-nowrap overflow-hidden transition-all duration-300 ease-in-out"
+        style={{
+          maxWidth: isLoading || alwaysShowLabel ? maxLabelWidth : "0",
+          marginLeft: isLoading || alwaysShowLabel ? "0.375rem" : "0",
+          opacity: 1,
+        }}
+      >
+        {label}
+      </span>
+    </button>
   );
 };
 

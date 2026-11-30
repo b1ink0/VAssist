@@ -30,6 +30,7 @@ import {
   isEmbed,
   isXR,
   isInputWindow,
+  isDesktopToolbarWindow,
   isScreenPicker,
   isDesktopAttachedModeWindow,
 } from "./utils/PlatformUtils";
@@ -281,6 +282,10 @@ function DevelopmentDemoSite({ onStartSetup }: { onStartSetup: () => void }) {
   );
 }
 
+const DesktopSelectionToolbar = lazy(
+  () => import("./components/toolbar/DesktopSelectionToolbar"),
+);
+
 /**
  * Root application component.
  *
@@ -415,6 +420,14 @@ function Application({
   }
 
   if (actualMode === "desktop") {
+    if (isDesktopToolbarWindow) {
+      return (
+        <Suspense fallback={null}>
+          <DesktopSelectionToolbar />
+        </Suspense>
+      );
+    }
+
     if (isScreenPicker) {
       return (
         <StoreBootstrap

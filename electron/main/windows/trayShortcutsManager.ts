@@ -43,6 +43,7 @@ type TrayShortcutsDeps = {
   __dirname: string;
   state: WindowState;
   requestDesktopMode: (request: DesktopModeRequest | DesktopMode) => void;
+  toolbar?: { toggle(): void; isEnabled(): boolean } | undefined;
 };
 
 export function createTrayShortcutsManager({
@@ -58,6 +59,7 @@ export function createTrayShortcutsManager({
   __dirname,
   state,
   requestDesktopMode,
+  toolbar,
 }: TrayShortcutsDeps) {
   function convertToElectronAccelerator(
     browserCombo: string | undefined | null,
@@ -139,8 +141,12 @@ export function createTrayShortcutsManager({
     mainWindow.focus();
   }
 
+  const registeredShortcuts = new Set<string>();
+
   function registerGlobalShortcuts(shortcuts: ShortcutConfig | undefined) {
-    globalShortcut.unregisterAll();
+    for (const accelerator of registeredShortcuts)
+      globalShortcut.unregister(accelerator);
+    registeredShortcuts.clear();
 
     if (!shortcuts || !shortcuts.enabled) {
       return;
@@ -157,6 +163,7 @@ export function createTrayShortcutsManager({
           });
 
           if (registered) {
+            registeredShortcuts.add(accelerator);
             console.log("Registered shortcut for Open Chat:", accelerator);
           } else {
             console.warn(
@@ -181,6 +188,7 @@ export function createTrayShortcutsManager({
           });
 
           if (registered) {
+            registeredShortcuts.add(accelerator);
             console.log("Registered shortcut for Toggle Model:", accelerator);
           } else {
             console.warn(
@@ -205,6 +213,7 @@ export function createTrayShortcutsManager({
           });
 
           if (registered) {
+            registeredShortcuts.add(accelerator);
             console.log("Registered shortcut for App Visibility:", accelerator);
           } else {
             console.warn(
@@ -217,6 +226,14 @@ export function createTrayShortcutsManager({
         }
       }
     }
+  }
+
+  let toolbarMenuItem: ReturnType<
+    ReturnType<typeof Menu.buildFromTemplate>["getMenuItemById"]
+  >;
+  function syncToolbarTray() {
+    if (toolbarMenuItem && toolbar)
+      toolbarMenuItem.checked = toolbar.isEnabled();
   }
 
   function createTray() {
@@ -275,6 +292,16 @@ export function createTrayShortcutsManager({
     }
 
     const contextMenu = Menu.buildFromTemplate([
+      ...(toolbar
+        ? [
+            {
+              id: "desktop-ai-toolbar",
+              label: "AI Toolbar",
+              type: "checkbox" as const,
+              click: toolbar.toggle,
+            },
+          ]
+        : []),
       {
         label: "Show VAssist",
         click: () => {
@@ -373,6 +400,8 @@ export function createTrayShortcutsManager({
       },
     ]);
 
+    toolbarMenuItem = contextMenu.getMenuItemById("desktop-ai-toolbar");
+    syncToolbarTray();
     state.tray.setContextMenu(contextMenu);
     state.tray.setToolTip("VAssist");
 
@@ -382,6 +411,7 @@ export function createTrayShortcutsManager({
   }
 
   return {
+    syncToolbarTray,
     registerGlobalShortcuts,
     createTray,
     toggleAppVisibility,

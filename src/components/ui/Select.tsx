@@ -7,6 +7,7 @@ import { resolveConfiguredPortalContainer } from "../../embed/portalContainers";
 import { Icon } from "../icons";
 import { cn } from "../../utils/cn";
 import { useSettingsTheme } from "../settings/SettingsThemeContext";
+import { isAndroid } from "../../utils/PlatformUtils";
 import { ScrollArea } from "@base-ui/react/scroll-area";
 import { resolvePortalContainer } from "../../utils/resolvePortalContainer";
 import { Tooltip, type TooltipVariant } from "./Tooltip";
@@ -64,10 +65,16 @@ interface SelectProps
   side?: SelectSide;
   align?: SelectAlign;
   sideOffset?: number;
+  positionMethod?: "absolute" | "fixed";
+  collisionBoundary?: React.ComponentProps<
+    typeof BaseSelect.Positioner
+  >["collisionBoundary"];
   positionerClassName?: string;
   popupClassName?: string;
   listClassName?: string;
   portalContainer?: HTMLElement | ShadowRoot | null;
+  compact?: boolean;
+  modal?: boolean;
   tooltip?: React.ReactNode;
   tooltipVariant?: TooltipVariant;
 }
@@ -93,10 +100,14 @@ const Select = ({
   side = "bottom",
   align = "center",
   sideOffset = 8,
+  positionMethod = "absolute",
+  collisionBoundary,
   positionerClassName,
   popupClassName,
   listClassName,
   portalContainer,
+  compact = false,
+  modal = true,
   tooltip,
   tooltipVariant,
   "data-testid": dataTestId,
@@ -192,12 +203,14 @@ const Select = ({
         selectVariants({ variant }),
         "relative min-w-0 max-w-full",
         ghost && textClass,
+        compact && "min-h-6 h-6 py-0 pl-2 pr-9 text-xs rounded-lg gap-1",
         className,
       );
 
   return (
     <div ref={setPortalAnchor} className="min-w-0 max-w-full">
       <BaseSelect.Root
+        modal={modal}
         value={selectedValue}
         onValueChange={triggerChange}
         open={open}
@@ -255,6 +268,8 @@ const Select = ({
 
         <BaseSelect.Portal container={resolvedPortalContainer}>
           <BaseSelect.Positioner
+            positionMethod={positionMethod}
+            collisionBoundary={collisionBoundary}
             side={side}
             sideOffset={sideOffset}
             align={align}
@@ -267,9 +282,11 @@ const Select = ({
             <BaseSelect.Popup
               className={cn(
                 "composer-menu rounded-xl border p-1 shadow-xl [font-family:inherit]",
-                popupClass,
-                settingsTheme &&
-                  "settings-control-popup settings-" + settingsTheme,
+                settingsTheme
+                  ? "settings-control-popup settings-glass settings-" +
+                      settingsTheme
+                  : popupClass,
+                settingsTheme && isAndroid && "settings-android",
                 popupClassName,
               )}
             >
@@ -281,7 +298,7 @@ const Select = ({
                   render={<ScrollArea.Viewport />}
                   className={cn(
                     // Never grow wider than the trigger: long labels truncate
-                    "max-h-64 min-w-[var(--anchor-width)] max-w-[calc(var(--anchor-width)+1rem)] outline-none [font-family:inherit]",
+                    "max-h-[min(16rem,var(--available-height))] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden min-w-[var(--anchor-width)] max-w-[calc(var(--anchor-width)+1rem)] outline-none [font-family:inherit]",
                     listClassName,
                   )}
                 >

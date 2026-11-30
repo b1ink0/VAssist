@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(vassist_selection LANGUAGES CXX)
+add_executable(vassist-selection windows.cpp)
+target_compile_features(vassist-selection PRIVATE cxx_std_17)
+target_compile_definitions(vassist-selection PRIVATE UNICODE _UNICODE NOMINMAX)
+target_link_libraries(vassist-selection PRIVATE oleacc ole32 oleaut32 uiautomationcore user32)

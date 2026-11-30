@@ -4,32 +4,32 @@ VAssist repository tree and file metrics.
 
 ## Totals
 
-- Directories: 208
-- Files: 822
-- Text files counted for metrics: 678
-- Total text lines: 203647
-- Code files counted for metrics: 540
-- Total code lines: 178301
+- Directories: 211
+- Files: 836
+- Text files counted for metrics: 692
+- Total text lines: 208073
+- Code files counted for metrics: 551
+- Total code lines: 182426
 
 ## Line Counts by File Type
 
 | File Type    | Extensions              | Files | Lines |
 | ------------ | ----------------------- | ----: | ----: |
 | Batch Script | .bat                    |     1 |    94 |
-| C and C++    | .c, .cc, .cpp, .h, .hpp |     7 |  2003 |
-| CSS          | .css, .scss, .less      |     8 |  3841 |
+| C and C++    | .c, .cc, .cpp, .h, .hpp |     8 |  2773 |
+| CSS          | .css, .scss, .less      |     8 |  3865 |
 | HTML         | .html                   |     5 |   191 |
 | Java         | .java                   |     4 |   215 |
-| JavaScript   | .js, .mjs, .cjs         |     1 |    32 |
+| JavaScript   | .js, .mjs, .cjs         |     2 |    88 |
 | Kotlin       | .kt                     |    25 | 12597 |
 | Shell Script | (no extension)          |     5 |   654 |
-| TSX          | .tsx                    |   158 | 63029 |
-| TypeScript   | .ts, .mts, .cts         |   326 | 95645 |
+| TSX          | .tsx                    |   162 | 64656 |
+| TypeScript   | .ts, .mts, .cts         |   331 | 97293 |
 | Gradle       | .gradle                 |     7 |   580 |
-| JSON         | .json                   |    19 |   642 |
-| Markdown     | .md                     |    42 |  7334 |
-| Other Text   | mixed                   |    40 | 11717 |
-| Plain Text   | (no extension)          |    12 |  4264 |
+| JSON         | .json                   |    19 |   651 |
+| Markdown     | .md                     |    42 |  7333 |
+| Other Text   | mixed                   |    41 | 12003 |
+| Plain Text   | (no extension)          |    14 |  4271 |
 | Properties   | .properties             |     2 |    29 |
 | SVG          | .svg                    |     4 |   342 |
 | XML          | .xml                    |    12 |   438 |
@@ -40,15 +40,15 @@ VAssist repository tree and file metrics.
 - android/: 64 directories, 97 files
 - android-src/: 1 directories, 3 files
 - documentation/: 16 directories, 67 files
-- electron/: 20 directories, 75 files
+- electron/: 22 directories, 82 files
 - embed/: 1 directories, 1 files
 - extension/: 6 directories, 19 files
 - licenses/: 1 directories, 1 files
 - packages/: 5 directories, 16 files
 - public/: 14 directories, 74 files
-- src/: 66 directories, 366 files
+- src/: 67 directories, 372 files
 - tests/: 9 directories, 57 files
-- tools/: 4 directories, 13 files
+- tools/: 4 directories, 14 files
 - .gitignore: file
 - .prettierignore: file
 - .prettierrc.json: file
@@ -396,11 +396,17 @@ vassist/
 │   │       ├── registerXrHandlers.ts
 │   │       └── XrSessionHost.ts
 │   ├── native/
-│   │   └── desktop-host/
-│   │       ├── binding.gyp
+│   │   ├── desktop-host/
+│   │   │   ├── binding.gyp
+│   │   │   ├── build.mjs
+│   │   │   ├── desktop_host.cc
+│   │   │   └── README.md
+│   │   └── selection/
+│   │       ├── .gitignore
 │   │       ├── build.mjs
-│   │       ├── desktop_host.cc
-│   │       └── README.md
+│   │       ├── CMakeLists.txt
+│   │       ├── macos.swift
+│   │       └── windows.cpp
 │   ├── server/
 │   │   ├── gpt-sovits/
 │   │   │   ├── utils/
@@ -426,6 +432,9 @@ vassist/
 │   │   │   ├── setup-runner.ts
 │   │   │   └── setup.py
 │   │   └── http-server.ts
+│   ├── toolbar/
+│   │   ├── desktopToolbarManager.ts
+│   │   └── toolbarPreload.ts
 │   ├── app.ts
 │   ├── index.css
 │   ├── index.html
@@ -763,6 +772,7 @@ vassist/
 │   │   │   ├── StageSettings.tsx
 │   │   │   ├── STTSettings.tsx
 │   │   │   ├── ThreeDSettings.tsx
+│   │   │   ├── ToolbarSettings.tsx
 │   │   │   ├── TTSSettings.tsx
 │   │   │   ├── UISettings.tsx
 │   │   │   ├── UISettingsTabs.tsx
@@ -783,13 +793,16 @@ vassist/
 │   │   │   └── SetupWizard.tsx
 │   │   ├── toolbar/
 │   │   │   ├── AIToolbar.tsx
+│   │   │   ├── DesktopSelectionToolbar.tsx
 │   │   │   ├── ToolbarButton.tsx
 │   │   │   ├── ToolbarResultPanel.tsx
-│   │   │   └── ToolbarSection.tsx
+│   │   │   ├── ToolbarSection.tsx
+│   │   │   └── ToolbarSurface.tsx
 │   │   ├── ui/
 │   │   │   ├── Badge.tsx
 │   │   │   ├── Button.tsx
 │   │   │   ├── Card.tsx
+│   │   │   ├── ColorPicker.tsx
 │   │   │   ├── index.ts
 │   │   │   ├── Input.tsx
 │   │   │   ├── RangeSlider.tsx
@@ -824,6 +837,7 @@ vassist/
 │   │   ├── serviceEndpoints.ts
 │   │   ├── settingsNavigation.ts
 │   │   ├── stageConfig.ts
+│   │   ├── toolbarConfig.ts
 │   │   └── uiConfig.ts
 │   ├── contexts/
 │   │   ├── AnimationContext.tsx
@@ -898,6 +912,8 @@ vassist/
 │   │   │   ├── Logger.ts
 │   │   │   ├── LoggerService.ts
 │   │   │   └── UtilService.ts
+│   │   ├── desktop/
+│   │   │   └── DesktopToolbarHost.ts
 │   │   ├── media/
 │   │   │   ├── CameraService.ts
 │   │   │   ├── DragDropService.ts
@@ -1078,6 +1094,7 @@ vassist/
 │   │   ├── extension-plugins.ts
 │   │   ├── extension-test-host-plugin.ts
 │   │   ├── package-runtime-assets-plugin.ts
+│   │   ├── selection-helper-dev-plugin.ts
 │   │   ├── stage-assets-scope-plugin.ts
 │   │   └── vad-assets-plugin.ts
 │   ├── create-node-llama-runtime-core.ts

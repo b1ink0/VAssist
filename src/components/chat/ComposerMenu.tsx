@@ -1,3 +1,9 @@
+import {
+  getSettingsGlassTheme,
+  SettingsThemeContext,
+} from "../settings/SettingsThemeContext";
+import { useUIConfig } from "../../hooks/config/useConfigUI";
+import { isAndroid, isDesktop } from "../../utils/PlatformUtils";
 import { useEmbedHost } from "../../embed/EmbedHostContext";
 import { resolveConfiguredPortalContainer } from "../../embed/portalContainers";
 import { resolvePortalContainer } from "../../utils/resolvePortalContainer";
@@ -66,7 +72,12 @@ export function ComposerMenu({
     setOpen(nextOpen);
     onOpenChange?.(nextOpen);
   };
-  return (
+  const { desktopMode } = useUIConfig();
+  const theme = getSettingsGlassTheme(
+    isLightBackground,
+    isDesktop && desktopMode.mode === "floating-app",
+  );
+  const menu = (
     <Popover.Root open={open} onOpenChange={changeOpen}>
       <Popover.Trigger
         openOnHover={openOnHover}
@@ -101,11 +112,10 @@ export function ComposerMenu({
             finalFocus={(interaction) => interaction === "keyboard"}
             data-electron-interactive="true"
             className={cn(
-              "composer-menu flex max-h-[var(--available-height)] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border p-1.5 shadow-xl outline-none",
+              "composer-menu settings-glass flex max-h-[var(--available-height)] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-2xl border p-1.5 shadow-xl outline-none",
               compact ? "flex min-w-40 flex-col" : "w-64",
-              isLightBackground
-                ? "vassist-popup-surface-inverse"
-                : "vassist-popup-surface",
+              "settings-" + theme,
+              isAndroid && "settings-android",
               popupClassName,
             )}
           >
@@ -152,5 +162,10 @@ export function ComposerMenu({
         </Popover.Positioner>
       </Popover.Portal>
     </Popover.Root>
+  );
+  return (
+    <SettingsThemeContext.Provider value={theme}>
+      {menu}
+    </SettingsThemeContext.Provider>
   );
 }

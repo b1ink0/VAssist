@@ -462,6 +462,8 @@ const ChatInput = forwardRef<HTMLDivElement, ChatInputProps>(
         },
       );
 
+      api.ipc.send("chatInput:requestPendingDropData");
+
       const unsubscribeMicDevices = api.ipc.on(
         "state:micDevices",
         (data: MicStateLike) => {

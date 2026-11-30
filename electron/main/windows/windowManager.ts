@@ -13,7 +13,7 @@ import type {
   LiveWallpaperInteraction,
 } from "./desktopMode";
 
-type WindowState = {
+export type WindowState = {
   mainWindow: BrowserWindowInstance | null;
   avatarWindow: BrowserWindowInstance | null;
   inputWindow: BrowserWindowInstance | null;

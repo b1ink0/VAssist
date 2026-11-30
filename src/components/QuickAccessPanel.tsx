@@ -32,6 +32,10 @@ import { Icon } from "./icons";
 import { Button, Select } from "./ui";
 import DesktopModeSettings from "./settings/DesktopModeSettings";
 import { XrSettings } from "./settings/XrSettings";
+import {
+  getSettingsGlassTheme,
+  SettingsThemeContext,
+} from "./settings/SettingsThemeContext";
 
 interface QuickAccessPanelProps {
   onClose: () => void;
@@ -180,7 +184,12 @@ const QuickAccessPanel = ({
   const selectVariant = isLightBackground ? "ghost-dark" : "ghost";
   const selectClass = "max-w-[11rem] text-right";
 
-  return (
+  const theme = getSettingsGlassTheme(
+    isLightBackground,
+    isDesktop && uiConfig.desktopMode.mode === "floating-app",
+  );
+
+  const panel = (
     <Tabs.Root
       value={activeTab}
       onValueChange={(value) => {
@@ -193,10 +202,9 @@ const QuickAccessPanel = ({
       aria-label="Quick access panel"
       data-testid="quick-access-panel"
       className={cn(
-        "quick-access-panel flex h-full flex-col overflow-hidden rounded-2xl border shadow-xl",
-        isLightBackground
-          ? "vassist-popup-surface-inverse vassist-inverse-text-primary"
-          : "vassist-popup-surface vassist-text-primary",
+        "quick-access-panel settings-glass flex h-full flex-col overflow-hidden rounded-2xl border shadow-xl",
+        "settings-" + theme,
+        isAndroid && "settings-android",
         animationClass,
       )}
     >
@@ -421,9 +429,9 @@ const QuickAccessPanel = ({
                   <span className="text-sm">Selection toolbar</span>
                   <Toggle
                     aria-label="AI toolbar"
-                    checked={uiConfig.enableAIToolbar !== false}
+                    checked={uiConfig.toolbar.enabled}
                     onChange={(checked) =>
-                      updateUIConfig("enableAIToolbar", checked)
+                      updateUIConfig("toolbar.enabled", checked)
                     }
                   />
                 </div>
@@ -473,6 +481,12 @@ const QuickAccessPanel = ({
         </footer>
       )}
     </Tabs.Root>
+  );
+
+  return (
+    <SettingsThemeContext.Provider value={theme}>
+      {panel}
+    </SettingsThemeContext.Provider>
   );
 };
 

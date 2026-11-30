@@ -148,7 +148,6 @@ export const DEFAULT_SETUP_STATE = {
       enableModelLoading: true,
       enablePortraitMode: false,
       position: "bottom-right",
-      enableAIToolbar: !isDesktop && !isAndroid,
       background: {
         ...DEFAULT_BACKGROUND_FILL_SETTINGS,
         ...DEFAULT_BACKGROUND_IMAGE_EFFECTS,
@@ -213,10 +212,6 @@ const applyEmbedConfigToSetupSnapshot = (
 
   if (!embedConfig.features.liveAssistant3d) {
     nextSnapshot.setupData.ui.enableModelLoading = false;
-  }
-
-  if (!embedConfig.features.aiToolbar) {
-    nextSnapshot.setupData.ui.enableAIToolbar = false;
   }
 
   if (!embedConfig.features.voiceOutput) {

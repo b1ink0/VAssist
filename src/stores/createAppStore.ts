@@ -1153,29 +1153,21 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
           handleAddToChat: (data, autoSend = false) => {
             Logger.log("AppStore", "Add to chat:", data, "autoSend:", autoSend);
 
-            if (!get().isChatContainerVisible || !get().isChatInputVisible) {
-              set({
-                pendingDropData: data,
-                isChatInputVisible: true,
-                isChatContainerVisible: true,
-              });
+            set({
+              pendingDropData: data,
+              isChatInputVisible: true,
+              isChatContainerVisible: true,
+            });
 
+            setTimeout(() => {
+              dispatchWindowEvent("focusChatInput");
+            }, 100);
+
+            if (autoSend) {
               setTimeout(() => {
-                dispatchWindowEvent("focusChatInput");
-              }, 100);
-
-              if (autoSend) {
-                setTimeout(() => {
-                  dispatchWindowEvent("chatAutoSend");
-                }, 300);
-              }
-              return;
+                dispatchWindowEvent("chatAutoSend");
+              }, 300);
             }
-
-            dispatchWindowEvent(
-              "chatDragDrop",
-              data ? { ...data, autoSend } : { autoSend },
-            );
           },
           reloadScene: () => {
             Logger.log(

@@ -13,6 +13,10 @@
   },
   "extraResources": [
     {
+      "from": "electron/native/selection/build/vassist-selection",
+      "to": "native/selection/vassist-selection"
+    },
+    {
       "from": "electron/assets/backgrounds",
       "to": "backgrounds"
     }

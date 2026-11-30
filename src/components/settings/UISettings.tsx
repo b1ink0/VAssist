@@ -20,6 +20,7 @@ import appDataBackupService, {
   type BackupSelection,
 } from "../../services/storage/AppDataBackupService";
 import Icon from "../icons/Icon";
+import ToolbarSettings from "./ToolbarSettings";
 import DesktopModeSettings from "./DesktopModeSettings";
 
 const DisplayTab = lazy(() =>
@@ -49,7 +50,7 @@ const MoreTab = lazy(() =>
 );
 
 interface UISettingsProps {
-  page?: "display" | "chat" | "mode" | "tools" | "data" | undefined;
+  page?: "display" | "chat" | "mode" | "toolbar" | "tools" | "data" | undefined;
   isLightBackground?: boolean;
   onRequestResetSetupDialog?: (onConfirm: () => Promise<void> | void) => void;
   onRequestSettingsErrorDialog?: (message: string) => void;
@@ -214,6 +215,9 @@ const UISettings = ({
               />
             )}
             {activeSubTab === "chat" && <ChatTab {...sharedProps} />}
+            {page === "toolbar" && (
+              <ToolbarSettings isLightBackground={isLightBackground} />
+            )}
             {activeSubTab === "mode" && showModeTab && (
               <DesktopModeSettings isLightBackground={isLightBackground} />
             )}

@@ -54,6 +54,12 @@ export function createViteDefines(
   return {
     __EXTENSION_MODE__: JSON.stringify(target === "extension"),
     __ANDROID_MODE__: JSON.stringify(target === "android"),
+    __WINDOWS_MODE__: JSON.stringify(
+      target === "desktop" && process.platform === "win32",
+    ),
+    __MACOS_MODE__: JSON.stringify(
+      target === "desktop" && process.platform === "darwin",
+    ),
     __DESKTOP_MODE__: JSON.stringify(target === "desktop"),
     __EMBED_MODE__: JSON.stringify(target === "embed"),
     __XR_MODE__: JSON.stringify(target === "xr"),

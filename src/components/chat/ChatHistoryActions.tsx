@@ -1,3 +1,9 @@
+import {
+  getSettingsGlassTheme,
+  SettingsThemeContext,
+} from "../settings/SettingsThemeContext";
+import { useUIConfig } from "../../hooks/config/useConfigUI";
+import { isAndroid, isDesktop } from "../../utils/PlatformUtils";
 import { useRef } from "react";
 import { Menu } from "@base-ui/react/menu";
 import { Button } from "../ui";
@@ -28,7 +34,12 @@ export default function ChatHistoryActions({
     actionSelected.current = true;
     action();
   };
-  return (
+  const { desktopMode } = useUIConfig();
+  const theme = getSettingsGlassTheme(
+    isLightBackground,
+    isDesktop && desktopMode.mode === "floating-app",
+  );
+  const menu = (
     <Menu.Root
       onOpenChange={(open) => {
         if (open) actionSelected.current = false;
@@ -53,36 +64,27 @@ export default function ChatHistoryActions({
           <Menu.Popup
             finalFocus={() => !actionSelected.current}
             data-electron-interactive="true"
-            style={{
-              background: isLightBackground
-                ? undefined
-                : "color-mix(in srgb, var(--vassist-surface-elevated) 40%, var(--vassist-inverse-surface-elevated))",
-              backdropFilter: "blur(max(16px, var(--vassist-backdrop-blur)))",
-              WebkitBackdropFilter:
-                "blur(max(16px, var(--vassist-backdrop-blur)))",
-            }}
             className={cn(
-              "composer-menu w-52 max-w-[calc(100vw-24px)] rounded-xl border p-1 shadow-xl outline-none",
-              isLightBackground
-                ? "vassist-popup-surface-inverse"
-                : "vassist-popup-surface",
+              "composer-menu settings-glass w-52 max-w-[calc(100vw-24px)] rounded-xl border p-1 shadow-xl outline-none",
+              "settings-" + theme,
+              isAndroid && "settings-android",
             )}
           >
-            <div className="px-3 py-2 text-xs text-white/50">
+            <div className="px-3 py-2 text-xs vassist-text-muted">
               <div>{details}</div>
               {sourceUrl && <div className="mt-1 truncate">{sourceUrl}</div>}
             </div>
             <Menu.Item
               onClick={() => selectAction(onRename)}
               data-testid={`chat-history-edit-${chatId}`}
-              className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm text-white outline-none data-[highlighted]:bg-white/10"
+              className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm outline-none data-[highlighted]:bg-current/10"
             >
               <Icon name="pencil" size={16} /> Rename
             </Menu.Item>
             <Menu.Item
               onClick={() => selectAction(onDelete)}
               data-testid={`chat-history-delete-${chatId}`}
-              className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm text-white outline-none data-[highlighted]:bg-white/10"
+              className="flex cursor-pointer items-center gap-2 rounded-lg px-3 py-2 text-sm outline-none data-[highlighted]:bg-current/10"
             >
               <Icon name="delete" size={16} /> Delete
             </Menu.Item>
@@ -90,5 +92,10 @@ export default function ChatHistoryActions({
         </Menu.Positioner>
       </Menu.Portal>
     </Menu.Root>
+  );
+  return (
+    <SettingsThemeContext.Provider value={theme}>
+      {menu}
+    </SettingsThemeContext.Provider>
   );
 }

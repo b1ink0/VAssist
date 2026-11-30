@@ -5,6 +5,7 @@
  */
 
 import { isAndroid, isDesktop } from "../utils/PlatformUtils";
+import { defaultToolbarSettings, type ToolbarSettings } from "./toolbarConfig";
 import { DefaultStageSettings, type StageSettings } from "./stageConfig";
 import type { XrBrowserId } from "../types/xr";
 
@@ -178,6 +179,7 @@ export const DefaultStickerBorderSettings: StickerBorderSettings = {
 };
 
 export interface UIConfig {
+  toolbar: ToolbarSettings;
   assistantControlsCollapsed?: boolean;
   xr: {
     browser: XrBrowserId;
@@ -227,11 +229,6 @@ export interface UIConfig {
   customQuality: CustomQualitySettings;
   fpsLimit: FPSLimit;
   autoLoadOnAllPages: boolean;
-  enableAIToolbar: boolean;
-  aiToolbar: {
-    showOnInputFocus: boolean;
-    showOnImageHover: boolean;
-  };
   enableColoredIcons: boolean;
   enableColoredIconsToolbarOnly: boolean;
   enableDebugPanel: boolean;
@@ -531,6 +528,7 @@ export const DefaultCustomQualitySettings: CustomQualitySettings = {
  * Default UI Configuration
  */
 export const DefaultUIConfig: UIConfig = {
+  toolbar: defaultToolbarSettings,
   androidBackground: {
     ...DEFAULT_BACKGROUND_IMAGE_EFFECTS,
     ...DEFAULT_BACKGROUND_FILL_SETTINGS,
@@ -592,13 +590,6 @@ export const DefaultUIConfig: UIConfig = {
   fpsLimit: FPSLimitOptions.FPS_60,
 
   autoLoadOnAllPages: true,
-
-  enableAIToolbar: !isDesktop && !isAndroid,
-
-  aiToolbar: {
-    showOnInputFocus: true,
-    showOnImageHover: true,
-  },
 
   enableColoredIcons: false,
   enableColoredIconsToolbarOnly: false,

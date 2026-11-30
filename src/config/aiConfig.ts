@@ -216,6 +216,7 @@ export const TranslationLanguages = [
   { code: "ko", name: "Korean" },
   { code: "ar", name: "Arabic" },
   { code: "hi", name: "Hindi" },
+  { code: "mr", name: "Marathi" },
   { code: "nl", name: "Dutch" },
   { code: "pl", name: "Polish" },
   { code: "tr", name: "Turkish" },
