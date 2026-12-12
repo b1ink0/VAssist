@@ -144,16 +144,12 @@ export function installDesktopXrBridge(appStore: AppStore): void {
         physics: ui.enablePhysics,
         physicsEngine: ui.physicsEngine,
         ui: projectXrUI(ui),
-        currentChatId: appStore.getState().currentChatId,
         emoteId: emotePlayerService.getCurrentEmoteId(),
         emotePositionSeconds: emotePlayerService.getPlaybackCurrentTime(),
         emoteRevision,
         emotePaused: emotePlayerService.isPlaybackPaused(),
         emoteAutoPlay: emotePlayerService.isAutoPlayActive(),
         emoteAudioOwner: emotePlayerService.getAudioOwner(),
-        chatRevision,
-        chat: getChatSession(appStore).snapshot(),
-        speech: getChatSession(appStore).speechState(),
       },
     };
   }
@@ -287,19 +283,15 @@ export function installDesktopXrBridge(appStore: AppStore): void {
       state.playingMessageIndex !== previous.playingMessageIndex ||
       state.loadingMessageIndex !== previous.loadingMessageIndex;
     if (chatChanged) chatRevision++;
-    if (
-      state.sceneKey !== previous.sceneKey ||
-      state.currentChatId !== previous.currentChatId ||
-      chatChanged
-    )
-      api.invalidate();
+    if (state.sceneKey !== previous.sceneKey) api.invalidate();
+    else if (chatChanged) api.invalidate("chat");
   });
   const removePlayback = emotePlayerService.subscribePlayback(() => {
     emoteRevision++;
     api.invalidate();
   });
   const removeSpeech = getChatSession(appStore).subscribeSpeech(() =>
-    api.invalidate(),
+    api.invalidate("chat"),
   );
   cleanupBridge = () => {
     removeRequest();

@@ -22,6 +22,7 @@ export interface ChatNode {
   contextUsage?: ContextUsage | undefined;
   imageFileIds?: string[];
   audioFileIds?: string[];
+  responseState?: "draft" | "failed";
   isEdit?: boolean;
   originalId?: string;
 }
@@ -71,11 +72,13 @@ type ImportTreeData = {
 
 export class ChatService {
   private tree: ChatNode;
+  private nodes = new Map<string, ChatNode>();
   private activePath: string[];
   private maxMessages: number;
 
   constructor() {
     this.tree = this._createRoot();
+    this.nodes = new Map([["root", this.tree]]);
     this.activePath = ["root"]; // IDs of messages in current conversation
 
     // Context limits
@@ -110,20 +113,8 @@ export class ChatService {
    * Find node by ID
    * @private
    */
-  _findNode(
-    nodeId: string,
-    currentNode: ChatNode = this.tree,
-  ): ChatNode | null {
-    if (currentNode.id === nodeId) {
-      return currentNode;
-    }
-
-    for (const branch of currentNode.branches) {
-      const found = this._findNode(nodeId, branch);
-      if (found) return found;
-    }
-
-    return null;
+  _findNode(nodeId: string): ChatNode | null {
+    return this.nodes.get(nodeId) ?? null;
   }
 
   // ========================================
@@ -168,6 +159,7 @@ export class ChatService {
     };
 
     parent.branches.push(newMessage);
+    this.nodes.set(newMessage.id, newMessage);
     parent.currentBranchIndex = parent.branches.length - 1;
     this.activePath.push(newMessage.id);
 
@@ -184,10 +176,10 @@ export class ChatService {
    * Get active conversation as flat array (ChatManager compatible)
    * @returns {Array} Array of message objects
    */
-  getMessages(): FlatChatMessage[] {
+  getMessages(start = 1): FlatChatMessage[] {
     const messages: FlatChatMessage[] = [];
 
-    for (let i = 1; i < this.activePath.length; i++) {
+    for (let i = start; i < this.activePath.length; i++) {
       const nodeId = this.activePath[i];
       if (!nodeId) {
         continue;
@@ -215,9 +207,15 @@ export class ChatService {
   }
 
   /**
-   * Update the content of the last message in the active path (for streaming)
-   * @param {string} content - New content for the last message
+   * Only completed replies belong in future prompts, including after a restart.
    */
+  setResponseState(state: "draft" | "failed" | "complete"): void {
+    const node = this.nodes.get(this.activePath[this.activePath.length - 1]!);
+    if (node?.role !== "assistant") return;
+    if (state === "complete") delete node.responseState;
+    else node.responseState = state;
+  }
+
   setLastContextUsage(usage: ContextUsage): void {
     const lastId = this.activePath[this.activePath.length - 1];
     const node = lastId ? this._findNode(lastId) : null;
@@ -306,24 +304,26 @@ export class ChatService {
     // Add active conversation messages
     const messages = this.getMessages();
     formatted.push(
-      ...messages.map((m) => {
-        const payload: {
-          role: ChatRole;
-          content: string;
-          images?: ChatAttachment[];
-          audios?: ChatAttachment[];
-        } = {
-          role: m.role,
-          content: m.content,
-        };
-        if (m.images.length > 0) {
-          payload.images = m.images;
-        }
-        if (m.audios.length > 0) {
-          payload.audios = m.audios;
-        }
-        return payload;
-      }),
+      ...messages
+        .filter((m) => !this.nodes.get(m.id)?.responseState)
+        .map((m) => {
+          const payload: {
+            role: ChatRole;
+            content: string;
+            images?: ChatAttachment[];
+            audios?: ChatAttachment[];
+          } = {
+            role: m.role,
+            content: m.content,
+          };
+          if (m.images.length > 0) {
+            payload.images = m.images;
+          }
+          if (m.audios.length > 0) {
+            payload.audios = m.audios;
+          }
+          return payload;
+        }),
     );
 
     return formatted;
@@ -334,9 +334,7 @@ export class ChatService {
    * @returns {Object|null}
    */
   getLastMessage(): FlatChatMessage | null {
-    const messages = this.getMessages();
-    const last = messages[messages.length - 1];
-    return last ?? null;
+    return this.getMessages(Math.max(1, this.activePath.length - 1))[0] ?? null;
   }
 
   /**
@@ -437,6 +435,7 @@ export class ChatService {
     };
 
     parent.branches.push(newMessage);
+    this.nodes.set(newMessage.id, newMessage);
     parent.currentBranchIndex = parent.branches.length - 1;
 
     // Update active path from this point forward
@@ -619,8 +618,46 @@ export class ChatService {
       throw new Error("Invalid activePath data");
     }
 
-    this.tree = typed.tree as ChatNode;
-    this.activePath = typed.activePath;
+    const root = typed.tree as ChatNode;
+    const nodes = new Map<string, ChatNode>();
+    const pending = [root];
+    if (
+      root.id !== "root" ||
+      root.parentId != null ||
+      typed.activePath[0] !== root.id
+    ) {
+      throw new Error("Invalid chat root");
+    }
+    while (pending.length) {
+      const node = pending.pop()!;
+      if (
+        !node.id ||
+        typeof node.id !== "string" ||
+        nodes.has(node.id) ||
+        !Array.isArray(node.branches) ||
+        (node.branches.length > 0 &&
+          (!Number.isInteger(node.currentBranchIndex) ||
+            node.currentBranchIndex < 0 ||
+            node.currentBranchIndex >= node.branches.length))
+      ) {
+        throw new Error("Invalid or duplicate chat node");
+      }
+      nodes.set(node.id, node);
+      for (const child of node.branches) {
+        if (child?.parentId !== node.id) throw new Error("Invalid chat parent");
+        pending.push(child);
+      }
+    }
+    for (let i = 1; i < typed.activePath.length; i++) {
+      if (
+        nodes.get(typed.activePath[i]!)?.parentId !== typed.activePath[i - 1]
+      ) {
+        throw new Error("Invalid active chat path");
+      }
+    }
+    this.nodes = nodes;
+    this.tree = root;
+    this.activePath = [...typed.activePath];
     Logger.log(
       "ChatService",
       "Imported tree with",
@@ -634,6 +671,7 @@ export class ChatService {
    */
   clear(): void {
     this.tree = this._createRoot();
+    this.nodes = new Map([["root", this.tree]]);
     this.activePath = ["root"];
     Logger.log("ChatService", "Cleared");
   }

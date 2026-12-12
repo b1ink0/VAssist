@@ -16,6 +16,7 @@
  */
 
 import { spawn } from "child_process";
+import { checkModelLoad, serializeModelLoad } from "./modelSafety";
 import * as crypto from "crypto";
 import { once } from "events";
 import type * as fs from "fs";
@@ -707,7 +708,18 @@ export function createLlamaServerManager({
     }
   }
 
-  async function loadModel(modelId: string): Promise<void> {
+  function checkLoad(req: LaunchRequest) {
+    checkModelLoad(
+      req.modelPath,
+      req.ctxSize,
+      req.modelsDir || routerModelsDir ? (req.ctxSize ?? 4096) : req.batchSize,
+      req.mmprojPath ?? findMmproj(req.modelPath),
+    );
+  }
+
+  class ModelLoadFailure extends Error {}
+
+  async function loadModel(modelId: string, req: LaunchRequest): Promise<void> {
     const startedAt = Date.now();
     const getModelStatus = async () => {
       const payload = (await serverJson(SERVICE_ROUTES.llamaServer.models)) as {
@@ -721,11 +733,13 @@ export function createLlamaServerManager({
 
     let status = await getModelStatus();
     if (status?.failed) {
-      throw new Error(
+      throw new ModelLoadFailure(
         `llama-server failed to load ${modelId} (exit code ${status.exit_code ?? "unknown"})`,
       );
     }
-    if (status?.value === "loaded" || status?.value === "sleeping") return;
+    if (status?.value === "loaded") return;
+    if (status?.value !== "loading") checkLoad(req);
+    if (status?.value === "sleeping") return;
 
     if (status?.value !== "loading") {
       try {
@@ -751,13 +765,15 @@ export function createLlamaServerManager({
       const state = status?.value;
       if (state === "loaded" || state === "sleeping") return;
       if (status?.failed) {
-        throw new Error(
+        throw new ModelLoadFailure(
           `llama-server failed to load ${modelId} (exit code ${status.exit_code ?? "unknown"})`,
         );
       }
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
-    throw new Error(`Timed out waiting for llama-server to load ${modelId}`);
+    throw new ModelLoadFailure(
+      `Timed out waiting for llama-server to load ${modelId}`,
+    );
   }
 
   async function unloadCurrentModel(): Promise<void> {
@@ -1171,16 +1187,25 @@ export function createLlamaServerManager({
             error,
           ),
         );
-        await loadModel(getRouterModelId(req.modelPath));
+      }
+      const id = routerMode ? getRouterModelId(req.modelPath) : activeModelId;
+      try {
+        await loadModel(id, req);
+      } catch (error) {
+        if (!activeRequests && error instanceof ModelLoadFailure) {
+          await stopLocked("failed model", false);
+        }
+        throw error;
       }
       activeRequests += 1;
-      return routerMode ? getRouterModelId(req.modelPath) : activeModelId;
+      return id;
     }
 
     await stopLocked(
       routerMode ? "router runtime changed" : "model or runtime changed",
     );
 
+    checkLoad(req);
     const args = [
       "--host",
       LOOPBACK_HOST,
@@ -1273,23 +1298,24 @@ export function createLlamaServerManager({
         throw new Error("llama-server exited during model load");
       }
       if (await isHealthy()) {
-        if (routerMode) {
-          writeRouterMmprojPreset(effectiveRouterModelsDir as string);
-          await serverJson(
-            `${SERVICE_ROUTES.llamaServer.models}?reload=1`,
-            undefined,
-            30_000,
-          );
-          await loadModel(getRouterModelId(req.modelPath));
-        }
-        if (!routerMode) {
-          currentModelId = activeModelId;
-          try {
-            await loadModel(activeModelId);
-          } catch (error) {
-            await stopLocked("model load failed", false);
-            throw error;
+        try {
+          if (routerMode) {
+            writeRouterMmprojPreset(effectiveRouterModelsDir as string);
+            await serverJson(
+              `${SERVICE_ROUTES.llamaServer.models}?reload=1`,
+              undefined,
+              30_000,
+            );
+          } else {
+            currentModelId = activeModelId;
           }
+          await loadModel(
+            routerMode ? getRouterModelId(req.modelPath) : activeModelId,
+            req,
+          );
+        } catch (error) {
+          await stopLocked("model load failed", false);
+          throw error;
         }
         console.log(
           `[LlamaServer:${instanceName}] Ready on :${llamaPort} backend=${backend} model=${req.modelPath}`,
@@ -1304,7 +1330,9 @@ export function createLlamaServerManager({
   }
 
   function ensureForRequest(req: LaunchRequest): Promise<string> {
-    return enqueueLifecycle(() => ensureForRequestLocked(req));
+    return enqueueLifecycle(() =>
+      serializeModelLoad(() => ensureForRequestLocked(req)),
+    );
   }
 
   function deleteBackend(backend: string): Promise<void> {

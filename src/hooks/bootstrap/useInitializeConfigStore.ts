@@ -3,6 +3,7 @@ import type { ResolvedVAssistEmbedConfig } from "../../embed/config";
 import { TTSProviders } from "../../config/aiConfig";
 import Logger from "../../services/common/LoggerService";
 import { TTSServiceProxy } from "../../services/proxies";
+import { useAndroidApi } from "../useAndroidStore";
 import { useConfigStore } from "../../stores/useConfigStore";
 
 export function useInitializeConfigStore(
@@ -14,6 +15,14 @@ export function useInitializeConfigStore(
     (state) => state.hydrateConfigStore,
   );
   const hasHydrated = useConfigStore((state) => state.hasHydrated);
+  const android = useAndroidApi();
+  const safety = useConfigStore(
+    (state) => state.aiConfig["android-local"].modelSafety,
+  );
+  useEffect(() => {
+    if (hasHydrated && embedConfig?.transport.mode !== "host-bridge")
+      android?.setModelSafety?.(safety);
+  }, [android, safety, hasHydrated, embedConfig?.transport.mode]);
   const ttsEnabled = useConfigStore((state) => state.ttsConfig.enabled);
   const ttsProvider = useConfigStore((state) => state.ttsConfig.provider);
   const keepModelLoaded = useConfigStore(

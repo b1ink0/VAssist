@@ -128,5 +128,5 @@ export interface ElectronXrAPI {
   chooseTlsFiles(): Promise<{ certPath: string; keyPath: string } | null>;
   onRequest(callback: (request: XrRendererRequest) => void): () => void;
   reply(reply: XrRendererReply): void;
-  invalidate(): void;
+  invalidate(scope?: "chat"): void;
 }

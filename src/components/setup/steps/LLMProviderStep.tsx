@@ -183,7 +183,10 @@ const LLMProviderStep = ({
       if (llmData["android-local"]?.endpoint)
         setAndroidEndpoint(llmData["android-local"].endpoint);
       if (llmData["android-local"])
-        setAndroidLocalConfig(llmData["android-local"]);
+        setAndroidLocalConfig((current) => ({
+          ...current,
+          ...llmData["android-local"],
+        }));
       if (llmData["desktop-local"]?.endpoint)
         setDesktopEndpoint(llmData["desktop-local"].endpoint);
       if (llmData["desktop-local"]?.model)

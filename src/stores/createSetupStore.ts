@@ -10,6 +10,7 @@ import Logger from "../services/common/LoggerService";
 import { isAndroid, isDesktop } from "../utils/PlatformUtils";
 import { getErrorMessage } from "./storeUtils";
 import { useConfigStore } from "./useConfigStore";
+import { DefaultAIConfig, type AIConfig } from "../config/aiConfig";
 import { DEFAULT_ENDPOINTS } from "../config/serviceEndpoints";
 import {
   DEFAULT_BACKGROUND_FILL_SETTINGS,
@@ -42,6 +43,12 @@ export const DEFAULT_SETUP_STATE = {
   setupData: {
     llm: {
       provider: DEFAULT_LLM_PROVIDER,
+      "android-local": {
+        modelSafety: DefaultAIConfig["android-local"].modelSafety,
+      } as Partial<AIConfig["android-local"]>,
+      "desktop-local": {
+        modelSafety: DefaultAIConfig["desktop-local"].modelSafety,
+      } as Partial<AIConfig["desktop-local"]>,
       chromeAi: {
         enableImageSupport: true,
         enableAudioSupport: true,

@@ -8,6 +8,13 @@
  *   POST /v1/audio/speech - TTS (proxied to GPT-SoVITS)
  */
 
+import { limitChatOutput } from "./chatBudget";
+import { once } from "node:events";
+import {
+  checkInferenceMemory,
+  checkModelLoad,
+  serializeModelLoad,
+} from "../main/services/modelSafety";
 import express from "express";
 import axios from "axios";
 import fs from "fs";
@@ -705,20 +712,92 @@ export class LocalAIServer {
     );
   }
 
+  private chatBusy = false;
+  private stopping = false;
+  private activeChat?:
+    | { controller: AbortController; done: Promise<void> }
+    | undefined;
+  private idleUnload?: Promise<void> | undefined;
+
   async handleChatCompletion(req: Request, res: Response) {
     const llmEngine =
       (typeof req.body?.llmEngine === "string" && req.body.llmEngine) ||
       this.config.llm?.engine ||
       "llama-server";
-    if (llmEngine === "llama-server") {
-      return await this.handleLlamaServerCompletion(req, res);
+    if (this.stopping || this.chatBusy) {
+      return res.status(503).json({ error: "Local model is busy" });
     }
+    try {
+      checkInferenceMemory();
+    } catch (error) {
+      return res.status(503).json({ error: getErrorMessage(error) });
+    }
+    try {
+      const output = limitChatOutput(
+        req.body,
+        req.body.llmContextSize ?? this.config.llm.contextSize,
+        this.config.llm.maxTokens,
+      );
+      if (req.body.max_tokens != null && req.body.max_completion_tokens != null)
+        throw new Error("Specify only one output token limit");
+      if (req.body.max_completion_tokens != null)
+        req.body.max_completion_tokens = output;
+      else req.body.max_tokens = output;
+    } catch (error) {
+      return res.status(400).json({ error: getErrorMessage(error) });
+    }
+    this.chatBusy = true;
+    const controller = new AbortController();
+    let finish!: () => void;
+    this.activeChat = {
+      controller,
+      done: new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    };
+    const disconnect = () => controller.abort();
+    res.once("close", disconnect);
+    const monitor = setInterval(() => {
+      try {
+        checkInferenceMemory();
+      } catch (error) {
+        controller.abort(error);
+      }
+    }, 2000);
+    try {
+      if (res.destroyed) return;
+      if (llmEngine === "llama-server")
+        return await this.handleLlamaServerCompletion(
+          req,
+          res,
+          controller.signal,
+        );
+      return await this.handleNodeCompletion(req, res, controller.signal);
+    } catch (error) {
+      if (!res.destroyed && !res.headersSent)
+        return res
+          .status(503)
+          .json({ error: getErrorMessage(controller.signal.reason ?? error) });
+    } finally {
+      clearInterval(monitor);
+      this.activeChat = undefined;
+      finish();
+      res.off("close", disconnect);
+      this.chatBusy = false;
+      if (llmEngine !== "llama-server" && this.llamaModel)
+        this.lastUsed = Date.now();
+    }
+  }
 
+  private async handleNodeCompletion(
+    req: Request,
+    res: Response,
+    signal: AbortSignal,
+  ) {
     const {
       messages,
       stream = false,
-      max_tokens,
-      max_completion_tokens,
+
       model,
       customModelsPath,
       enable_thinking: enableThinkingRaw,
@@ -828,12 +907,20 @@ export class LocalAIServer {
         .json({ error: `Failed to load model: ${getErrorMessage(error)}` });
     }
 
+    signal.throwIfAborted();
+    checkInferenceMemory();
+    if (res.destroyed) return;
     if (!this.llamaChat) {
       return res.status(503).json({ error: "LLM model not available" });
     }
 
     console.log("[LLM] Processing request with", messages.length, "messages");
 
+    const maxTokens = limitChatOutput(
+      req.body,
+      this.llamaContext?.contextSize ?? this.config.llm.contextSize,
+      this.config.llm.maxTokens,
+    );
     const chatHistory = [];
 
     for (const msg of messages) {
@@ -905,8 +992,8 @@ export class LocalAIServer {
       try {
         await this.llamaChat.generateResponse(chatHistory, {
           ...this.getNodeSamplingOptions(req.body),
-          maxTokens:
-            max_tokens ?? max_completion_tokens ?? this.config.llm.maxTokens,
+          signal,
+          maxTokens,
           onResponseChunk: (chunk: {
             segmentType?: undefined | string;
             text?: string;
@@ -966,15 +1053,15 @@ export class LocalAIServer {
       } catch (error) {
         console.error("[LLM] Streaming error:", error);
         res.write(
-          `data: ${JSON.stringify({ error: getErrorMessage(error) })}\n\n`,
+          `data: ${JSON.stringify({ error: { message: getErrorMessage(signal.reason ?? error) } })}\n\n`,
         );
         res.end();
       }
     } else {
       const result = await this.llamaChat.generateResponse(chatHistory, {
         ...this.getNodeSamplingOptions(req.body),
-        maxTokens:
-          max_tokens ?? max_completion_tokens ?? this.config.llm.maxTokens,
+        signal,
+        maxTokens,
       });
 
       const rawResponse = result.response;
@@ -1125,7 +1212,11 @@ export class LocalAIServer {
   /**
    * Proxy chat completions to the on-demand llama-server (port 11439).
    */
-  async handleLlamaServerCompletion(req: Request, res: Response) {
+  async handleLlamaServerCompletion(
+    req: Request,
+    res: Response,
+    signal: AbortSignal = new AbortController().signal,
+  ) {
     if (!this.llamaProxy) {
       return res.status(503).json({ error: "llama-server engine unavailable" });
     }
@@ -1210,8 +1301,8 @@ export class LocalAIServer {
           (upstreamBody.enable_thinking as boolean | undefined) ?? false,
       };
 
-      const controller = new AbortController();
-      req.on("close", () => controller.abort());
+      signal.throwIfAborted();
+      checkInferenceMemory();
 
       const llamaServerEndpoint =
         this.llamaProxy.getEndpoint?.() ||
@@ -1226,7 +1317,7 @@ export class LocalAIServer {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(upstreamBody),
-          signal: controller.signal,
+          signal,
         },
       );
 
@@ -1241,15 +1332,24 @@ export class LocalAIServer {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
-          if (!res.writableEnded) res.write(Buffer.from(value));
+          if (res.destroyed || res.writableEnded) {
+            await reader.cancel();
+            return;
+          }
+          if (res.write(Buffer.from(value)) === false) {
+            await once(res, "drain", { signal });
+          }
         }
         res.end();
       };
       await pump();
     } catch (error) {
       console.error("[LLM] llama-server error:", getErrorMessage(error));
+      if (res.destroyed) return;
       if (!res.headersSent) {
-        res.status(500).json({ error: getErrorMessage(error) });
+        res
+          .status(503)
+          .json({ error: getErrorMessage(signal.reason ?? error) });
       } else {
         res.end();
       }
@@ -1397,7 +1497,8 @@ export class LocalAIServer {
       upstreamBody.model = upstreamModel;
 
       const controller = new AbortController();
-      req.on("close", () => controller.abort());
+      res.once("close", () => controller.abort());
+      if (res.destroyed) controller.abort();
       const endpoint =
         this.decisionProxy.getEndpoint?.() ||
         endpointForPort(DEFAULT_SERVICE_PORTS.decisionLlamaServer);
@@ -1770,8 +1871,6 @@ export class LocalAIServer {
     console.log("[Server] LLM will be loaded on first request");
     console.log("[Server] STT will be proxied to:", this.config.stt.proxyUrl);
 
-    this.startIdleTimeoutChecker();
-
     console.log("[Server] Initialization complete");
   }
 
@@ -1904,6 +2003,12 @@ export class LocalAIServer {
     if (this.isLoadingModel && this.loadPromise) {
       console.log("[LLM] Model is already loading, waiting...");
       await this.loadPromise;
+      if (
+        this.loadedRuntimeSignature !== runtimeSignature ||
+        this.currentModelPath !== this.config.llm.modelPath
+      ) {
+        throw new Error("Loaded model differs from requested configuration");
+      }
       this.lastUsed = Date.now();
       this.resetIdleTimer();
       return;
@@ -1918,7 +2023,12 @@ export class LocalAIServer {
     }
 
     this.isLoadingModel = true;
-    this.loadPromise = this.loadModel();
+    this.loadPromise = serializeModelLoad(async () => {
+      const { modelPath, contextSize, batchSize } = this.config.llm;
+      if (!modelPath) throw new Error("No LLM model configured");
+      checkModelLoad(modelPath, contextSize, batchSize);
+      await this.loadModel();
+    });
 
     try {
       await this.loadPromise;
@@ -2008,6 +2118,7 @@ export class LocalAIServer {
       console.log("[LLM] Model loaded successfully");
     } catch (error) {
       console.error("[LLM] Failed to load model:", error);
+      await this.unloadModel();
       this.llamaChat = null;
       this.llamaContext = null;
       this.llamaModel = null;
@@ -2030,23 +2141,22 @@ export class LocalAIServer {
     try {
       this.llamaChat = null;
 
-      if (this.llamaContext) {
-        await this.llamaContext.dispose();
+      try {
+        await this.llamaContext?.dispose();
+      } finally {
         this.llamaContext = null;
-      }
-
-      if (this.llamaModel) {
         await this.llamaModel.dispose();
-        this.llamaModel = null;
       }
-
-      this.llama = null;
-      this.lastUsed = null;
-      this.currentModelPath = null;
 
       console.log("[LLM] Model unloaded successfully");
     } catch (error) {
       console.error("[LLM] Error unloading model:", error);
+    } finally {
+      this.llamaModel = null;
+      this.llama = null;
+      this.lastUsed = null;
+      this.currentModelPath = null;
+      this.loadedRuntimeSignature = null;
     }
   }
 
@@ -2060,13 +2170,17 @@ export class LocalAIServer {
 
     // Check every minute
     this.idleTimer = setInterval(() => {
-      if (this.lastUsed && this.llamaModel) {
+      if (!this.chatBusy && this.lastUsed && this.llamaModel) {
         const idleTime = Date.now() - this.lastUsed;
         if (idleTime > this.IDLE_TIMEOUT) {
           console.log(
             `[LLM] Model idle for ${Math.round(idleTime / 1000)}s, unloading...`,
           );
-          this.unloadModel();
+          this.chatBusy = true;
+          this.idleUnload = this.unloadModel().finally(() => {
+            this.idleUnload = undefined;
+            this.chatBusy = false;
+          });
         }
       }
     }, 60000);
@@ -2089,6 +2203,8 @@ export class LocalAIServer {
 
       listener.once("listening", () => {
         this.server = listener;
+        this.stopping = false;
+        this.startIdleTimeoutChecker();
         const urls = this._getAccessibleUrls();
         console.log(`[Server] Started on ${urls.join(", ")}`);
         resolve();
@@ -2110,20 +2226,9 @@ export class LocalAIServer {
       this.idleTimer = null;
     }
 
-    if (this.whisperContext) {
-      await this.whisperContext.release();
-      this.whisperContext = null;
-    }
-
-    if (this.llamaContext) {
-      await this.llamaContext.dispose();
-      this.llamaContext = null;
-    }
-
-    if (this.llamaModel) {
-      await this.llamaModel.dispose();
-      this.llamaModel = null;
-    }
+    this.stopping = true;
+    const active = this.activeChat;
+    active?.controller.abort(new Error("Local server is stopping"));
 
     if (this.server) {
       const activeServer = this.server;
@@ -2133,6 +2238,13 @@ export class LocalAIServer {
       this.server = null;
     }
 
+    await active?.done;
+    await this.idleUnload;
+    await this.unloadModel();
+    if (this.whisperContext) {
+      await this.whisperContext.release();
+      this.whisperContext = null;
+    }
     console.log("[Server] Stopped");
   }
 

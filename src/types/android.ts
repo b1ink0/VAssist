@@ -48,6 +48,7 @@ export interface AndroidAPI {
   /** Snapdragon compute unit for the on-device llama.cpp runtime */
   setLLMComputeUnit?: (unit: string) => void;
   getLLMComputeUnit?: () => string;
+  setModelSafety?: (mode: string) => void;
   /** Registered ggml backends/devices, e.g. "cpu|CPU,opencl|Adreno..." */
   getLLMBackendInfo?: () => string;
 

@@ -107,6 +107,7 @@ class LocalAIServer(
     
     // Track currently loaded LLM model path
     private var currentModelPath: String? = null
+    private var loadedComputeUnit: String? = null
     private var llmContextSize = 4096
     private var llmTemperature = 0.7f
     private var llmTopK = 40
@@ -239,27 +240,8 @@ class LocalAIServer(
         }
     }
     
-    /**
-     * Get or initialize Llama service (thread-safe, non-blocking)
-     */
-    private suspend fun getLlamaService(): LlamaService {
-        llamaService?.let { if (it.isInitialized) return it }
-
-        return llamaMutex.withLock {
-            // Double-check after acquiring lock
-            llamaService?.let { if (it.isInitialized) return it }
-
-            withContext(aiDispatcher) {
-                Log.i(TAG, "Lazy-loading Llama service on dedicated thread...")
-                val service = LlamaService(context)
-                val modelPath = service.initialize(device = getLLMComputeUnit())
-                llamaService = service
-                currentModelPath = modelPath
-                Log.i(TAG, "Llama service initialized with model: $modelPath")
-                service
-            }
-        }
-    }
+    private fun getLlamaService(): LlamaService =
+        llamaService ?: throw IllegalStateException("Llama service not initialized")
 
     // Compute-unit preference (auto | cpu | gpu | npu), written by the
     // web layer via LocalAIBridge.setLLMComputeUnit
@@ -271,19 +253,12 @@ class LocalAIServer(
     fun getLLMComputeUnit(): String = llmDevicePrefs.getString("compute_unit", "auto") ?: "auto"
 
     /**
-     * Update the compute unit and release the loaded model so the next chat
+     * Update the compute unit preference so the next chat
      * request re-loads it on the requested device.
      */
     fun setLLMComputeUnit(unit: String) {
         llmDevicePrefs.edit().putString("compute_unit", unit).apply()
-        Log.i(TAG, "[LLM-backend] compute unit set to $unit - releasing model for reload")
-        scope.launch(aiDispatcher) {
-            llamaMutex.withLock {
-                llamaService?.release()
-                llamaService = null
-                currentModelPath = null
-            }
-        }
+        // Apply the preference at the next request boundary, after any active generation.
     }
 
     /**
@@ -573,11 +548,17 @@ class LocalAIServer(
      * Response: audio/wav binary data
      */
     private fun handleSpeech(session: IHTTPSession): Response {
-        // Parse JSON body
-        val contentLength = session.headers["content-length"]?.toIntOrNull() ?: 0
-        val buffer = ByteArray(contentLength)
-        session.inputStream.read(buffer, 0, contentLength)
-        val body = String(buffer)
+        val body = try {
+            readJsonBody(session.inputStream, session.headers)
+        } catch (e: IllegalArgumentException) {
+            return errorResponse(Response.Status.BAD_REQUEST, e.message ?: "Invalid request body").apply {
+                closeConnection(true)
+            }
+        } catch (e: java.io.IOException) {
+            return errorResponse(Response.Status.BAD_REQUEST, "Incomplete request body").apply {
+                closeConnection(true)
+            }
+        }
         
         val request = try {
             gson.fromJson(body, SpeechRequest::class.java)
@@ -645,12 +626,53 @@ class LocalAIServer(
      * 
      * Response: OpenAI-compatible chat completion response
      */
+    private fun pressureCheck(): () -> Unit {
+        var next = android.os.SystemClock.elapsedRealtime() + 2000
+        return {
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (now >= next) {
+                next = now + 2000
+                check(!ModelSafety.underPressure(context)) { ModelSafety.PRESSURE }
+            }
+        }
+    }
+
+    private val chatBusy = AtomicBoolean(false)
+
     private fun handleChatCompletion(session: IHTTPSession): Response {
-        // Parse JSON body
-        val contentLength = session.headers["content-length"]?.toIntOrNull() ?: 0
-        val buffer = ByteArray(contentLength)
-        session.inputStream.read(buffer, 0, contentLength)
-        val body = String(buffer)
+        if (!chatBusy.compareAndSet(false, true)) {
+            return errorResponse(Response.Status.SERVICE_UNAVAILABLE, "Local model is busy").apply {
+                closeConnection(true)
+            }
+        }
+        var streaming = false
+        try {
+            return processChat(session) { job ->
+                streaming = true
+                job.invokeOnCompletion { chatBusy.set(false) }
+            }
+        } finally {
+            if (!streaming) chatBusy.set(false)
+        }
+    }
+
+    private fun processChat(session: IHTTPSession, onStream: (Job) -> Unit): Response {
+        if (ModelSafety.underPressure(context)) {
+            return errorResponse(Response.Status.SERVICE_UNAVAILABLE, ModelSafety.PRESSURE).apply {
+                closeConnection(true)
+            }
+        }
+        val body = try {
+            readJsonBody(session.inputStream, session.headers)
+        } catch (e: IllegalArgumentException) {
+            return errorResponse(Response.Status.BAD_REQUEST, e.message ?: "Invalid request body").apply {
+                closeConnection(true)
+            }
+        } catch (e: java.io.IOException) {
+            return errorResponse(Response.Status.BAD_REQUEST, "Incomplete request body").apply {
+                closeConnection(true)
+            }
+        }
         
         val request = try {
             gson.fromJson(body, ChatCompletionRequest::class.java)
@@ -683,62 +705,68 @@ class LocalAIServer(
             }
         val requestedModel = request.model
         
-        // Load/swap model if needed (on-demand like Desktop)
-        if (requestedModel == null || requestedModel == "local") {
-            if (currentModelPath == null) runBlocking(aiDispatcher) { getLlamaService() }
+        // Resolve the default without allocating an intermediate context.
+        val modelPath = if (requestedModel == null || requestedModel == "local") {
+            currentModelPath ?: LlamaService(context).resolveModelPath(null).absolutePath
+        } else {
+            resolveModelPath(requestedModel)
         }
-        if (requestedModel != null || currentModelPath != null) {
-            val modelPath = if (requestedModel != null && requestedModel != "local") resolveModelPath(requestedModel) else currentModelPath!!
-            Log.d(TAG, "Request model: $requestedModel, resolved: $modelPath")
-            Log.d(TAG, "Current model: $currentModelPath")
-            
-            val contextChanged = contextSize != llmContextSize
-            val samplingChanged = temperature != llmTemperature || topK != llmTopK || topP != llmTopP
-            if (modelPath != currentModelPath || contextChanged || (activeRuntime == "llama" && samplingChanged)) {
-                Log.i(TAG, "Model switch requested: $currentModelPath -> $modelPath")
-                val runtime = if (modelPath.endsWith(".litertlm", ignoreCase = true)) "litert" else "llama"
-                try {
-                    // Reload the appropriate runtime with the new model
-                    runBlocking(aiDispatcher) {
-                        llamaMutex.withLock {
-                            liteRtMutex.withLock {
-                                if (runtime == "litert") {
-                                    llamaService?.release()
-                                    llamaService = null
-                                    liteRtService?.release()
-                                    liteRtService = null
+        Log.d(TAG, "Request model: $requestedModel, resolved: $modelPath")
+        Log.d(TAG, "Current model: $currentModelPath")
 
-                                    val service = LiteRtLmService(context)
-                                    service.initialize(modelPath, device = getLLMComputeUnit(), contextSize = contextSize)
-                                    liteRtService = service
-                                    Log.i(TAG, "[LLM-backend] LiteRT-LM model switched: $modelPath (backend=${service.activeBackend})")
-                                } else {
-                                    liteRtService?.release()
-                                    liteRtService = null
-                                    llamaService?.release()
-                                    llamaService = null
+        val contextChanged = contextSize != llmContextSize
+        val samplingChanged = temperature != llmTemperature || topK != llmTopK || topP != llmTopP
+        val device = getLLMComputeUnit()
+        val needsRecovery = activeRuntime == "litert" && liteRtService?.isInitialized != true
+        if (needsRecovery || device != loadedComputeUnit || modelPath != currentModelPath || contextChanged || (activeRuntime == "llama" && samplingChanged)) {
+            Log.i(TAG, "Model switch requested: $currentModelPath -> $modelPath")
+            val runtime = if (modelPath.endsWith(".litertlm", ignoreCase = true)) "litert" else "llama"
+            try {
+                // Reload the appropriate runtime with the new model
+                runBlocking(aiDispatcher) {
+                    llamaMutex.withLock {
+                        liteRtMutex.withLock {
+                            currentModelPath = null
+                            loadedComputeUnit = null
+                            if (runtime == "litert") {
+                                llamaService?.release()
+                                llamaService = null
+                                liteRtService?.release()
+                                liteRtService = null
 
-                                    val service = LlamaService(context)
-                                    service.initialize(modelPath, contextSize = contextSize, temperature = temperature, device = getLLMComputeUnit(), topK = topK, topP = topP)
-                                    llamaService = service
-                                }
-                                activeRuntime = runtime
-                                currentModelPath = modelPath
-                                llmContextSize = contextSize
-                                llmTemperature = temperature
-                                llmTopK = topK
-                                llmTopP = topP
-                                Log.i(TAG, "Model switched successfully (runtime=$runtime)")
+                                val service = LiteRtLmService(context)
+                                service.initialize(modelPath, device = device, contextSize = contextSize)
+                                liteRtService = service
+                                Log.i(TAG, "[LLM-backend] LiteRT-LM model switched: $modelPath (backend=${service.activeBackend})")
+                            } else {
+                                liteRtService?.release()
+                                liteRtService = null
+                                llamaService?.release()
+                                llamaService = null
+
+                                val service = LlamaService(context)
+                                service.initialize(modelPath, contextSize = contextSize, temperature = temperature, device = device, topK = topK, topP = topP)
+                                llamaService = service
                             }
+                            loadedComputeUnit = device
+                            activeRuntime = runtime
+                            currentModelPath = modelPath
+                            llmContextSize = contextSize
+                            llmTemperature = temperature
+                            llmTopK = topK
+                            llmTopP = topP
+                            Log.i(TAG, "Model switched successfully (runtime=$runtime)")
                         }
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to switch model", e)
-                    return errorResponse(Response.Status.INTERNAL_ERROR, "Failed to load model: ${e.message}")
                 }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to switch model", e)
+                return errorResponse(Response.Status.INTERNAL_ERROR, "Failed to load model: ${e.message}")
             }
         }
 
+        if (ModelSafety.underPressure(context))
+            return errorResponse(Response.Status.SERVICE_UNAVAILABLE, ModelSafety.PRESSURE)
         liteRtService?.configureSampling(request.temperature, request.top_k, request.top_p, request.seed)
         
         // Convert to LlamaService format
@@ -765,6 +793,8 @@ class LocalAIServer(
                     // Extract text and images from multipart content
                     // Process parts in order to maintain proper text/image positioning
                     for (part in content.parts) {
+                        if (isLastMessage && part !is ContentPart.TextPart && ModelSafety.underPressure(context))
+                            return errorResponse(Response.Status.SERVICE_UNAVAILABLE, ModelSafety.PRESSURE)
                         when (part) {
                             is ContentPart.TextPart -> textParts.add(part.text)
                             is ContentPart.AudioPart -> {
@@ -775,7 +805,7 @@ class LocalAIServer(
                                         audios.add(audioBytes to part.format)
                                         Log.i(TAG, "Audio attachment: ${audioBytes.size} bytes (${part.format})")
                                     } catch (e: IllegalArgumentException) {
-                                        Log.w(TAG, "Failed to decode audio attachment", e)
+                                        return errorResponse(Response.Status.BAD_REQUEST, "Invalid audio encoding")
                                     }
                                 }
                                 textParts.add("[audio]")
@@ -783,22 +813,40 @@ class LocalAIServer(
                             is ContentPart.ImagePart -> {
                                 if (isLastMessage) {
                                     // Only decode and process images from the latest message
+                                    if (activeRuntime == "litert" && images.size >= 4) {
+                                        return errorResponse(Response.Status.BAD_REQUEST, "LiteRT supports up to four images per turn")
+                                    }
                                     val imageData = part.image_url.url
                                     if (imageData.startsWith("data:image")) {
                                         val base64Data = imageData.substringAfter("base64,")
-                                        val originalBytes = java.util.Base64.getDecoder().decode(base64Data)
+                                        val originalBytes = try {
+                                            java.util.Base64.getDecoder().decode(base64Data)
+                                        } catch (_: IllegalArgumentException) {
+                                            return errorResponse(Response.Status.BAD_REQUEST, "Invalid image encoding")
+                                        }
                                         
                                         // Downscale image to max 512x512 for mobile CPU processing
-                                        val bitmap = android.graphics.BitmapFactory.decodeByteArray(originalBytes, 0, originalBytes.size)
+                                        val options = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                        android.graphics.BitmapFactory.decodeByteArray(originalBytes, 0, originalBytes.size, options)
+                                        if (options.outWidth <= 0 || options.outHeight <= 0 ||
+                                            options.outWidth.toLong() * options.outHeight > 100_000_000L) {
+                                            return errorResponse(Response.Status.BAD_REQUEST, "Invalid image or image exceeds 100 megapixels")
+                                        }
+                                        options.inJustDecodeBounds = false
+                                        options.inSampleSize = 1
+                                        while (maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 1024) {
+                                            options.inSampleSize = options.inSampleSize * 2
+                                        }
+                                        val bitmap = android.graphics.BitmapFactory.decodeByteArray(originalBytes, 0, originalBytes.size, options)
                                         if (bitmap != null) {
                                             val maxDim = 512
                                             val width = bitmap.width
                                             val height = bitmap.height
                                             
-                                            if (width > maxDim || height > maxDim) {
+                                            if (options.inSampleSize > 1 || width > maxDim || height > maxDim) {
                                                 val ratio = Math.min(maxDim.toFloat() / width, maxDim.toFloat() / height)
-                                                val newWidth = (width * ratio).toInt()
-                                                val newHeight = (height * ratio).toInt()
+                                                val newWidth = (width * ratio).toInt().coerceAtLeast(1)
+                                                val newHeight = (height * ratio).toInt().coerceAtLeast(1)
                                                 val scaled = android.graphics.Bitmap.createScaledBitmap(bitmap, newWidth, newHeight, true)
                                                 
                                                 val out = java.io.ByteArrayOutputStream()
@@ -811,7 +859,7 @@ class LocalAIServer(
                                             }
                                             bitmap.recycle()
                                         } else {
-                                            images.add(originalBytes)
+                                            return errorResponse(Response.Status.BAD_REQUEST, "Could not decode image")
                                         }
                                         
                                         // Add mtmd default image marker - gets replaced with media_marker during tokenization
@@ -840,10 +888,20 @@ class LocalAIServer(
             }
         }
         
+        if (ModelSafety.underPressure(context))
+            return errorResponse(Response.Status.SERVICE_UNAVAILABLE, ModelSafety.PRESSURE)
+        // GGUF uses exact native token and image counts. LiteRT exposes usage after generation.
+        val output = try {
+            if (activeRuntime == "litert") ModelSafety.outputBudget(contextSize, maxTokens,
+                llamaMessages.map { it.content }, images.size + audios.size)
+            else maxTokens
+        } catch (e: IllegalArgumentException) {
+            return errorResponse(Response.Status.BAD_REQUEST, e.message ?: "Prompt too long")
+        }
         return if (stream) {
-            handleChatCompletionStreaming(llamaMessages, images, maxTokens, request.model ?: "llama-local", audios, enableThinking)
+            handleChatCompletionStreaming(llamaMessages, images, output, request.model ?: "llama-local", audios, enableThinking, onStream)
         } else {
-            handleChatCompletionSync(llamaMessages, images, maxTokens, request.model ?: "llama-local", audios, enableThinking)
+            handleChatCompletionSync(llamaMessages, images, output, request.model ?: "llama-local", audios, enableThinking)
         }
     }
     
@@ -862,13 +920,19 @@ class LocalAIServer(
             try {
                 var usage: LLMUsage? = null
                 val onUsage: (LLMUsage) -> Unit = { usage = it }
-                var response = if (activeRuntime == "litert") {
-                    getLiteRtService().chatCompletionSync(messages, maxTokens, images.ifEmpty { null }, audios.ifEmpty { null }, enableThinking, onUsage)
+                val reply = StringBuilder()
+                val pressure = pressureCheck()
+                val tokens = if (activeRuntime == "litert") {
+                    getLiteRtService().chatCompletion(messages, maxTokens, images.ifEmpty { null }, audios.ifEmpty { null }, enableThinking, onUsage)
                 } else {
-                    if (audios.isNotEmpty()) Log.w(TAG, "Audio attachments require a .litertlm model - ignoring ${audios.size} audio(s)")
-                    getLlamaService().chatCompletionSync(messages, maxTokens, images.ifEmpty { null }, enableThinking, onUsage)
+                    getLlamaService().chatCompletion(messages, maxTokens, images.ifEmpty { null }, enableThinking, onUsage)
                 }
-                
+                tokens.collect { token ->
+                    pressure()
+                    reply.append(token)
+                }
+                var response = reply.toString()
+
                 // Split reasoning into the standard message.reasoning_content
                 // field (DeepSeek/llama.cpp convention); content stays clean.
                 // When thinking is OFF, reasoning is dropped entirely.
@@ -931,13 +995,14 @@ class LocalAIServer(
         maxTokens: Int,
         model: String,
         audios: List<Pair<ByteArray, String>> = emptyList(),
-        enableThinking: Boolean = false
+        enableThinking: Boolean = false,
+        onStream: (Job) -> Unit
     ): Response {
         val completionId = "chatcmpl-${UUID.randomUUID()}"
         val created = System.currentTimeMillis() / 1000
         
         // Use queue-based streaming for immediate chunk delivery
-        val chunkQueue = LinkedBlockingQueue<ByteArray>()
+        val chunkQueue = LinkedBlockingQueue<ByteArray>(128)
         val END_MARKER = ByteArray(0)
         
         // Launch streaming in background — save job ref so we can cancel on client disconnect
@@ -960,17 +1025,13 @@ class LocalAIServer(
                 
                 Log.d(TAG, "Starting streaming chat completion... (thinking=$enableThinking)")
                 
+                val pressure = pressureCheck()
                 tokenFlow.collect { token ->
+                    pressure()
                     totalTokens++
-                    
-                    // Log every 20 tokens for debugging
-                    if (totalTokens <= 5 || totalTokens % 20 == 0) {
-                        Log.d(TAG, "Token $totalTokens: '$token' (inThink: $inThinkBlock)")
-                    }
                     
                     // If we've already sent content, no more think detection - just stream
                     if (sentChars > 0) {
-                        Log.d(TAG, "Streaming token: '$token'")
                         queueStreamChunk(chunkQueue, completionId, created, model, token)
                         sentChars += token.length
                         return@collect
@@ -994,7 +1055,6 @@ class LocalAIServer(
                             }
                             // Send content after </think> and disable future checks
                             if (afterThink.isNotEmpty()) {
-                                Log.d(TAG, "Streaming after think: '$afterThink'")
                                 queueStreamChunk(chunkQueue, completionId, created, model, afterThink)
                                 sentChars += afterThink.length
                             }
@@ -1042,7 +1102,6 @@ class LocalAIServer(
                         return@collect
                     }
                     
-                    Log.d(TAG, "Streaming start (no think): '$bufStr'")
                     // First chars are NOT <think> - send everything and disable future checks
                     queueStreamChunk(chunkQueue, completionId, created, model, bufStr)
                     sentChars += bufStr.length
@@ -1076,14 +1135,23 @@ class LocalAIServer(
                 }
                 usage?.let { finalChunk.add("usage", usageJson(it)) }
                 val finalData = "data: ${gson.toJson(finalChunk)}\n\ndata: [DONE]\n\n".toByteArray(Charsets.UTF_8)
-                chunkQueue.put(finalData)
-                chunkQueue.put(END_MARKER) // Signal end of stream
-                
+                check(chunkQueue.offer(finalData, 5, TimeUnit.SECONDS)) { "Stream consumer stalled" }
             } catch (e: Exception) {
                 Log.e(TAG, "Streaming chat completion failed", e)
-                chunkQueue.put(END_MARKER)
+                val reason = when (e) {
+                    is IllegalArgumentException, is IllegalStateException -> e.message
+                    else -> null
+                } ?: "Local generation interrupted"
+                val failure = gson.toJson(mapOf("error" to mapOf("message" to reason)))
+                chunkQueue.offer("data: $failure\n\n".toByteArray())
+            } finally {
+                if (!chunkQueue.offer(END_MARKER, 5, TimeUnit.SECONDS)) {
+                    chunkQueue.clear()
+                    chunkQueue.offer(END_MARKER)
+                }
             }
         }
+        onStream(streamingJob)
         
         // Create InputStream that reads from queue and returns exact chunk sizes
         val queueInputStream = object : InputStream() {
@@ -1144,9 +1212,13 @@ class LocalAIServer(
                 // END_MARKER is consumed — don't poison the abort flag for the next request.
                 if (streamingJob.isActive) {
                     Log.d(TAG, "SSE stream closed mid-generation — aborting")
-                    streamingJob.cancel()
+                    chunkQueue.clear()
                     scope.launch(aiDispatcher) {
-                        llamaService?.stopGeneration()
+                        if (streamingJob.isActive) {
+                            streamingJob.cancel()
+                            if (activeRuntime == "litert") liteRtService?.stopGeneration()
+                            else llamaService?.stopGeneration()
+                        }
                     }
                 } else {
                     Log.d(TAG, "SSE stream closed normally — generation already complete")
@@ -1224,10 +1296,12 @@ class LocalAIServer(
         // Try case-insensitive match
         val modelLower = modelNameOrPath.lowercase()
         val files = modelsDir.listFiles() ?: emptyArray()
-        val match = files.find { 
-            it.name.lowercase() == modelLower || 
-            it.name.lowercase().contains(modelLower.split(":")[0])
+        val models = files.filter {
+            it.isFile && !it.name.startsWith("mmproj-", true) &&
+                it.extension.lowercase() in setOf("gguf", "litertlm")
         }
+        val match = models.find { it.name.lowercase() == modelLower }
+            ?: models.singleOrNull { it.name.lowercase().contains(modelLower.substringBefore(":")) }
         
         if (match != null) {
             return match.absolutePath
@@ -1268,7 +1342,7 @@ class LocalAIServer(
             })
         }
         val sseData = "data: ${gson.toJson(chunk)}\n\n".toByteArray(Charsets.UTF_8)
-        queue.put(sseData)
+        check(queue.offer(sseData, 5, TimeUnit.SECONDS)) { "Stream consumer stalled" }
     }
 
     /**
@@ -1290,6 +1364,8 @@ class LocalAIServer(
             whisperService?.release()
             vitsService?.release()
             llamaService?.release()
+            liteRtService?.release()
+            liteRtService = null
         }
         
         // Close the dedicated thread

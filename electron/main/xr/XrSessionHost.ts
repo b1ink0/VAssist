@@ -135,11 +135,23 @@ export class XrSessionHost {
 
   refresh(
     request: XrHostRequest = { kind: "snapshot" },
+    readChat?: () => Promise<
+      Pick<
+        XrSceneSnapshot,
+        "chat" | "chatRevision" | "speech" | "currentChatId"
+      >
+    >,
   ): Promise<XrSceneSnapshot> {
     const generation = this.generation;
     const task = this.queue.then(async () => {
       if (generation !== this.generation) throw new Error("XR host restarted.");
-      const update = await this.request(request);
+      const update =
+        readChat && this.snapshot && request.kind === "snapshot"
+          ? {
+              snapshot: { ...this.snapshot, ...(await readChat()) },
+              assets: [],
+            }
+          : await this.request(request);
       if (generation !== this.generation) throw new Error("XR host restarted.");
       return this.acceptUpdate(update);
     });

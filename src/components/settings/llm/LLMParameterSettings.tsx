@@ -6,6 +6,7 @@ import Toggle from "../../common/Toggle";
 import RangeSlider from "../../ui/RangeSlider";
 import SettingsDisclosure from "../shared/SettingsDisclosure";
 import SettingsGroup from "../shared/SettingsGroup";
+import { normalizeModelSafety } from "../../../config/modelSafety";
 
 interface NumberParameterProps {
   label: string;
@@ -168,6 +169,32 @@ export default function LLMParameterSettings({
           <p className="px-3 py-2 text-xs vassist-text-muted">
             Context capacity is controlled by the remote server and model.
           </p>
+        )}
+        {(desktop || android) && (
+          <SettingsRow
+            label="Model loading safety"
+            targetId={target("modelSafety")}
+            layout="stacked"
+            description={
+              config.modelSafety === "expert"
+                ? "Skips memory estimates. Large models may crash the app. Critical memory checks remain active."
+                : config.modelSafety === "balanced"
+                  ? "Keeps a smaller memory reserve so larger models can run."
+                  : "Keeps extra memory free for the app and other tasks."
+            }
+          >
+            <Select
+              aria-label="Model loading safety"
+              value={normalizeModelSafety(config.modelSafety)}
+              onChange={(event) => onChange("modelSafety", event.target.value)}
+              variant={isLightBackground ? "dark" : "default"}
+              options={[
+                { value: "safe", label: "Safe" },
+                { value: "balanced", label: "Balanced" },
+                { value: "expert", label: "Expert" },
+              ]}
+            />
+          </SettingsRow>
         )}
       </SettingsGroup>
       <SettingsDisclosure

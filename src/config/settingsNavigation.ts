@@ -231,6 +231,7 @@ export function getSettingsPage(
         target.startsWith("llm." + section + "."),
       ) &&
       (LLM_PARAMETER_KEYS.some((key) => target.endsWith("." + key)) ||
+        target.endsWith(".modelSafety") ||
         target.endsWith(".thinkingEffort") ||
         target.endsWith(".thinkingEnabled"))
     )
@@ -257,6 +258,7 @@ export const settingsSearchFields: {
   label: string;
   target?: VAssistSettingsTargetId;
   parameter?: keyof LLMParameters;
+  keywords?: string;
 }[] = [
   { page: "appearance", label: "Application theme", target: "ui.appearance" },
   { page: "appearance", label: "Background brightness and parallax" },
@@ -265,6 +267,12 @@ export const settingsSearchFields: {
   { page: "character", label: "Avatar shadow and portrait clipping" },
   { page: "performance", label: "Frame rate and render quality" },
   { page: "performance", label: "Physics engine" },
+  {
+    page: "generation",
+    label: "Model loading safety",
+    parameter: "modelSafety",
+    keywords: "memory ram safe balanced expert unrestricted",
+  },
   { page: "generation", label: "Context size", parameter: "contextSize" },
   { page: "generation", label: "Temperature", parameter: "temperature" },
   { page: "generation", label: "Output tokens", parameter: "maxTokens" },

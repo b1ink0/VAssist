@@ -31,7 +31,7 @@ const appBridge = {
       return () => ipcRenderer.removeListener("xr:request", listener);
     },
     reply: (reply: XrRendererReply) => ipcRenderer.send("xr:reply", reply),
-    invalidate: () => ipcRenderer.send("xr:invalidate"),
+    invalidate: (scope?: "chat") => ipcRenderer.send("xr:invalidate", scope),
   },
   // Window controls
   window: {

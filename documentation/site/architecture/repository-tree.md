@@ -7,9 +7,9 @@ VAssist repository tree and file metrics.
 - Directories: 218
 - Files: 848
 - Text files counted for metrics: 704
-- Total text lines: 210693
+- Total text lines: 210719
 - Code files counted for metrics: 562
-- Total code lines: 184975
+- Total code lines: 184981
 
 ## Line Counts by File Type
 
@@ -23,11 +23,11 @@ VAssist repository tree and file metrics.
 | JavaScript   | .js, .mjs, .cjs         |     2 |    89 |
 | Kotlin       | .kt                     |    29 | 12830 |
 | Shell Script | (no extension)          |     5 |   654 |
-| TSX          | .tsx                    |   162 | 65585 |
-| TypeScript   | .ts, .mts, .cts         |   338 | 98659 |
+| TSX          | .tsx                    |   162 | 65594 |
+| TypeScript   | .ts, .mts, .cts         |   338 | 98656 |
 | Gradle       | .gradle                 |     7 |   580 |
 | JSON         | .json                   |    19 |   651 |
-| Markdown     | .md                     |    43 |  7404 |
+| Markdown     | .md                     |    43 |  7424 |
 | Other Text   | mixed                   |    41 | 12003 |
 | Plain Text   | (no extension)          |    14 |  4271 |
 | Properties   | .properties             |     2 |    29 |

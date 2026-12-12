@@ -234,13 +234,6 @@ interface ScreenShareServiceLike {
 interface ChatHistoryServiceLike {
   markAsTempChat: (chatId: string, isTemp: boolean) => Promise<void>;
   generateChatId: () => string;
-  saveChat: (payload: {
-    chatId: string;
-    chatService: unknown;
-    messages: ChatMessageLike[];
-    isTemp: boolean;
-    metadata: { sourceUrl: string };
-  }) => Promise<void>;
 }
 
 interface ChatInputProps {
@@ -1493,7 +1486,6 @@ const ChatController = ({
         ...responseDependencies,
         appStore,
         historyService,
-        sourceUrl: window.location.href,
       },
       message,
       images,

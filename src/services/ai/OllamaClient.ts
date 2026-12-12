@@ -90,8 +90,10 @@ export default class OllamaClient {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let pending = "";
+    let completed = false;
     const chunk = (line: string) => {
       const item = JSON.parse(line);
+      if (item.done === true) completed = true;
       if (item.error) throw new Error(item.error);
       return {
         ...(item.done &&
@@ -124,10 +126,12 @@ export default class OllamaClient {
           const line = pending.slice(0, end).trim();
           pending = pending.slice(end + 1);
           if (line) yield chunk(line);
+          if (completed) return;
         }
         if (next.done) break;
       }
       if (pending.trim()) yield chunk(pending);
+      if (!completed) throw new Error("Ollama stream ended before completion");
     } finally {
       await reader.cancel().catch(() => {});
       reader.releaseLock();

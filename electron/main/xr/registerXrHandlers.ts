@@ -149,26 +149,30 @@ export function registerXrHandlers(options: {
       sender.send("xr:request", { id, request });
     });
   };
+  async function readChat() {
+    const reply = await requestRenderer({ kind: "chat.snapshot" });
+    if (!("chat" in reply)) throw new Error("Unexpected XR chat reply.");
+    return {
+      chat: reply.chat,
+      currentChatId: reply.chat.currentChatId,
+      chatRevision: reply.chatRevision,
+      speech: reply.speech,
+    };
+  }
   const host = new XrSessionHost(
     options.root,
     options.resourceRoot,
     async (request) => {
       const [reply, chat] = await Promise.all([
         requestRenderer(request),
-        requestRenderer({ kind: "chat.snapshot" }),
+        readChat(),
       ]);
-      if ("update" in reply && "chat" in chat) {
+      if ("update" in reply) {
         for (const asset of reply.update.assets)
           assetOwners.set(asset.id, options.getAssistantWindow()!.webContents);
         return {
           ...reply.update,
-          snapshot: {
-            ...reply.update.snapshot,
-            chat: chat.chat,
-            currentChatId: chat.chat.currentChatId,
-            chatRevision: chat.chatRevision,
-            speech: chat.speech,
-          },
+          snapshot: { ...reply.update.snapshot, ...chat },
         };
       }
       throw new Error("Unexpected XR snapshot reply.");
@@ -294,24 +298,46 @@ export function registerXrHandlers(options: {
     return { certPath: certificate.filePaths[0], keyPath: key.filePaths[0] };
   });
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let dirty: "scene" | "chat" | undefined;
+  let refreshing = false;
+  function scheduleRefresh() {
+    if (!dirty || refreshTimer || refreshing || !launched) return;
+    refreshTimer = setTimeout(async () => {
+      refreshTimer = undefined;
+      const chatOnly = dirty === "chat";
+      dirty = undefined;
+      refreshing = true;
+      try {
+        await host.refresh(
+          { kind: "snapshot" },
+          chatOnly ? readChat : undefined,
+        );
+      } catch {
+        // A renderer may have closed. Reattachment requests a full snapshot.
+      } finally {
+        refreshing = false;
+        scheduleRefresh();
+      }
+    }, 250);
+  }
   // No background snapshots until a browser has actually attached or launched.
-  ipcMain.on("xr:invalidate", (event) => {
+  ipcMain.on("xr:invalidate", (event, scope: unknown) => {
     if (
       !trusted(event.sender) ||
       (event.sender !== options.getAssistantWindow()?.webContents &&
         event.sender !== options.getChatWindow()?.webContents)
     )
       return;
-    if (refreshTimer || !launched) return;
-    refreshTimer = setTimeout(() => {
-      refreshTimer = undefined;
-      void host.refresh().catch(() => undefined);
-    }, 250);
+    if (!launched) return;
+    if (scope !== "chat") dirty = "scene";
+    else dirty ??= "chat";
+    scheduleRefresh();
   });
   return {
     dispose: () => {
       removeOwnerListeners?.();
       removeChatOwnerListeners?.();
+      dirty = undefined;
       if (refreshTimer) clearTimeout(refreshTimer);
       for (const item of pending.values()) {
         clearTimeout(item.timer);

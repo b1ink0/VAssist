@@ -19,6 +19,7 @@ import {
 import { PromptConfig } from "../../config/promptConfig";
 import ChromeAIValidator from "./ChromeAIValidator";
 import OllamaClient from "./OllamaClient";
+import { budgetLocalContext } from "./localContext";
 import Logger from "../common/LoggerService";
 import FrameCaptureService from "../media/FrameCaptureService";
 import { isExtension } from "../../utils/PlatformUtils";
@@ -208,6 +209,7 @@ export class AIService {
       return {
         client: new OpenAI({
           apiKey: "android-local",
+          maxRetries: 0,
           baseURL: endpoint,
           dangerouslyAllowBrowser: true,
         }),
@@ -236,6 +238,7 @@ export class AIService {
       return {
         client: new OpenAI({
           apiKey: "desktop-local",
+          maxRetries: 0,
           baseURL: endpoint,
           dangerouslyAllowBrowser: true,
         }),
@@ -1347,6 +1350,41 @@ export class AIService {
       return await this._applyRouting(messages, onStream, tabId, requestConfig);
     }
 
+    // The Android server only consumes media on the final turn.
+    if (requestProvider === "android-local") {
+      messages = messages.map((message, index) => {
+        if (
+          index === messages.length - 1 ||
+          (!message.images?.length && !message.audios?.length)
+        ) {
+          return message;
+        }
+        const markers = "[image]".repeat(message.images?.length ?? 0);
+        return {
+          role: message.role,
+          content: (message.content ?? "") + markers,
+        };
+      });
+    }
+
+    if (
+      requestProvider === "android-local" ||
+      requestProvider === "desktop-local"
+    ) {
+      try {
+        const budget = budgetLocalContext(messages, requestConfig);
+        messages = budget.messages;
+        requestState.config = { ...requestConfig, maxTokens: budget.maxTokens };
+      } catch (error) {
+        return {
+          success: false,
+          response: null,
+          cancelled: false,
+          error: asError(error),
+        };
+      }
+    }
+
     // Check if any message contains images or audios
     const hasImages = messages.some(
       (m: AIMessage) => m.images && m.images.length > 0,
@@ -1370,29 +1408,30 @@ export class AIService {
       },
     );
 
-    // Format messages for multi-modal if needed
-    const formattedMessages = hasAttachments
-      ? await this._formatMultiModalMessages(messages, requestProvider)
-      : messages;
-
-    // Chrome AI implementation
-    if (
-      requestProvider === AIProviders.CHROME_AI ||
-      requestProvider === "chrome-ai"
-    ) {
-      return await this._sendMessageChromeAI(
-        requestState,
-        formattedMessages,
-        onStream,
-        logPrefix,
-        options.useUtilitySession,
-      );
-    }
-
-    // Create new abort controller for this request
-    state.abortController = new AbortController();
-
+    const controller = new AbortController();
+    state.abortController = controller;
     try {
+      // Format messages for multi-modal if needed
+      const formattedMessages = hasAttachments
+        ? await this._formatMultiModalMessages(messages, requestProvider)
+        : messages;
+
+      // Chrome AI implementation
+      if (
+        requestProvider === AIProviders.CHROME_AI ||
+        requestProvider === "chrome-ai"
+      ) {
+        return await this._sendMessageChromeAI(
+          requestState,
+          formattedMessages,
+          onStream,
+          logPrefix,
+          options.useUtilitySession,
+          controller.signal,
+        );
+      }
+
+      controller.signal.throwIfAborted();
       // Prepare request body
       const requestBody = this._prepareRequestBody(
         requestState,
@@ -1405,7 +1444,7 @@ export class AIService {
 
       // Create streaming request with abort signal
       const stream = await requestClient.chat.completions.create(requestBody, {
-        signal: state.abortController.signal,
+        signal: controller.signal,
       });
 
       let fullResponse = "";
@@ -1417,7 +1456,9 @@ export class AIService {
       const splitter = new ThinkStreamSplitter();
 
       // Process streaming chunks
+      let finished = false;
       for await (const chunk of stream) {
+        if (chunk.choices?.[0]?.finish_reason != null) finished = true;
         const usage = chunk.usage as
           | (NonNullable<typeof chunk.usage> & {
               context_tokens?: number;
@@ -1463,9 +1504,8 @@ export class AIService {
         }
 
         // Check if request was aborted - return cancelled, don't throw
-        if (!state.abortController) {
+        if (controller.signal.aborted) {
           Logger.log("other", `${logPrefix} - Streaming aborted by user`);
-          state.abortController = null;
           return {
             success: false,
             response: fullResponse,
@@ -1502,6 +1542,16 @@ export class AIService {
         }
       }
 
+      controller.signal.throwIfAborted();
+      if (
+        !finished &&
+        (requestProvider === "android-local" ||
+          requestProvider === "desktop-local")
+      ) {
+        throw new Error(
+          "Local model stream ended before completion. Retry the turn.",
+        );
+      }
       const tail = splitter.finish();
       if (tail.thinking) {
         fullThinking += tail.thinking;
@@ -1522,8 +1572,6 @@ export class AIService {
           fullThinking ? `, ${fullThinking.length} thinking` : ""
         })`,
       );
-      state.abortController = null;
-
       return {
         success: true,
         response: fullResponse,
@@ -1533,12 +1581,12 @@ export class AIService {
         ...(contextUsage ? { contextUsage } : {}),
       };
     } catch (error) {
-      state.abortController = null;
       const normalizedError = asError(error);
 
       // Check if error is from abort - check name AND message
       const errorMsg = normalizedError.message?.toLowerCase() || "";
       const isAbort =
+        controller.signal.aborted ||
         normalizedError.name === "AbortError" ||
         errorMsg.includes("abort") ||
         errorMsg.includes("cancel");
@@ -1552,10 +1600,17 @@ export class AIService {
 
       // Return error result with enhanced message
       let errorMessage = normalizedError.message;
-      if (normalizedError.message?.includes("401")) {
+      const status = (error as { status?: number } | null)?.status;
+      if (status === 401 || /^401\b/.test(errorMessage)) {
         errorMessage = "Invalid API key. Please check your configuration.";
-      } else if (normalizedError.message?.includes("429")) {
+      } else if (status === 429 || /^429\b/.test(errorMessage)) {
         errorMessage = "Rate limit exceeded. Please try again later.";
+      } else if (
+        requestProvider === "android-local" &&
+        /fetch|connection error/i.test(errorMessage)
+      ) {
+        errorMessage =
+          "Lost contact with the Android model service. Check that the model is loaded and retry.";
       } else if (normalizedError.message?.includes("fetch")) {
         errorMessage =
           "Network error. Please check your connection and endpoint URL.";
@@ -1567,6 +1622,18 @@ export class AIService {
         cancelled: false,
         error: new Error(errorMessage),
       };
+    } finally {
+      if (state.abortController === controller) state.abortController = null;
+      if (requestProvider === "chrome-ai") {
+        const key = options.useUtilitySession
+          ? "chromeAIUtilitySession"
+          : "chromeAISession";
+        try {
+          requestState[key]?.destroy();
+        } catch (error) {
+          Logger.warn("other", "Chrome AI session cleanup failed", error);
+        }
+      }
     }
   }
 
@@ -1585,6 +1652,7 @@ export class AIService {
     onStream: ((chunk: string) => void) | null,
     logPrefix: string,
     useUtilitySession = false,
+    signal?: AbortSignal,
   ): Promise<SendResult> {
     const sessionKey = useUtilitySession
       ? "chromeAIUtilitySession"
@@ -1613,7 +1681,8 @@ export class AIService {
         // Session config
         const sessionConfig: any = {
           language: state.config.outputLanguage || "en",
-          initialPrompts: systemPrompts.length > 0 ? systemPrompts : undefined,
+          initialPrompts: [...systemPrompts, ...conversationMsgs.slice(0, -1)],
+          signal,
         };
         const chromeParams = await ChromeAIValidator.getModelParams();
         if (chromeParams) {
@@ -1668,7 +1737,7 @@ export class AIService {
       let fullResponse = "";
 
       if (onStream) {
-        const stream = sessionToUse.promptStreaming(promptInput);
+        const stream = sessionToUse.promptStreaming(promptInput, { signal });
 
         for await (const chunk of stream) {
           // Check if session was destroyed (aborted) - return cancelled
@@ -1691,7 +1760,7 @@ export class AIService {
           }
         }
       } else {
-        fullResponse = await sessionToUse.prompt(promptInput);
+        fullResponse = await sessionToUse.prompt(promptInput, { signal });
       }
 
       Logger.log(
@@ -1727,6 +1796,8 @@ export class AIService {
         error: null,
       };
     } catch (error) {
+      if (signal?.aborted)
+        return { success: false, response: null, cancelled: true, error: null };
       Logger.error("other", `${logPrefix} - Chrome AI error:`, error);
       const normalizedError = asError(error);
 
@@ -1749,7 +1820,7 @@ export class AIService {
           "Chrome AI not available. Enable required flags at chrome://flags";
       } else if (normalizedError.name === "QuotaExceededError") {
         errorMessage =
-          "Chrome AI context limit exceeded (1028 tokens). Start a new conversation.";
+          "Chrome AI context limit exceeded. Shorten the conversation or attachments.";
       }
 
       return {

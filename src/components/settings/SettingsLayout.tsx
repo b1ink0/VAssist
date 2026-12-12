@@ -201,7 +201,12 @@ export default function SettingsLayout({
       .filter(
         (field) =>
           field.page === item.id &&
-          field.label.toLowerCase().includes(text) &&
+          (field.label + " " + (field.keywords ?? ""))
+            .toLowerCase()
+            .includes(text) &&
+          (field.parameter !== "modelSafety" ||
+            (section === "desktop-local" && isDesktop) ||
+            (section === "android-local" && isAndroid)) &&
           (!field.target ||
             !isSettingsTargetHidden(embedConfig, field.target)) &&
           (!field.parameter || aiConfig.provider !== AIProviders.CHROME_AI) &&

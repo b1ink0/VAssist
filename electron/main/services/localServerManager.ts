@@ -1,3 +1,4 @@
+import { configureModelSafety } from "./modelSafety";
 import type { IpcMain, IpcMainInvokeEvent } from "electron";
 import type * as fsType from "fs";
 import type * as pathType from "path";
@@ -214,332 +215,342 @@ export function createLocalServerManager({
   let restartPromise: Promise<void> | null = null;
   let lastServerError: string | null = null;
 
+  // One owner serializes renderer commands and backend-triggered restarts.
+  let lifecycle = Promise.resolve();
+  function enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const result = lifecycle.then(operation);
+    lifecycle = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
   function registerIPCHandlers(ipcMain: IpcMain) {
     ipcMain.handle(
       "server:start",
-      async (_event: IpcMainInvokeEvent, config: ServerRuntimeConfig = {}) => {
-        console.log("[Server] Starting with config:", config);
+      (_event: IpcMainInvokeEvent, config: ServerRuntimeConfig = {}) =>
+        enqueue(() => start(config)),
+    );
+    ipcMain.handle("server:stop", () => enqueue(stop));
 
-        if (!server) {
-          try {
-            const serverDeps: {
-              loadLlamaApi?: () => Promise<unknown>;
-              ensureTTSBackendRunning?: (() => void | Promise<void>) | null;
-              restartTTSBackend?:
-                | ((reason: string) => void | Promise<void>)
-                | null;
-              ensureSupertonicRunning?: (() => void | Promise<void>) | null;
-              restartSupertonicBackend?:
-                | ((reason: string) => void | Promise<void>)
-                | null;
-              ensureWhisperCppRunning?:
-                | ((variant?: string) => Promise<void>)
-                | null;
-              restartWhisperCppBackend?:
-                | ((reason: string) => void | Promise<void>)
-                | null;
-              ensureSttBackendRunning?: (() => void | Promise<void>) | null;
-              onSTTRequestStart?: (() => void) | null;
-              onSTTRequestComplete?: (() => void) | null;
-              onTTSRequestStart?: (() => void) | null;
-              onTTSRequestComplete?: (() => void) | null;
-              llamaProxy?: {
-                ensureForRequest: (req: {
-                  modelPath: string;
-                  mmprojPath?: string;
-                  ctxSize?: number;
-                  backend?: string;
-                }) => Promise<string>;
-                markRequestComplete: () => void;
-                getEndpoint?: () => string;
-              } | null;
-              decisionProxy?: {
-                ensureForRequest: (req: {
-                  modelPath: string;
-                  mmprojPath?: string;
-                  ctxSize?: number;
-                  backend?: string;
-                }) => Promise<string>;
-                markRequestComplete: () => void;
-                getEndpoint?: () => string;
-              } | null;
-              decisionModelsDir?: string;
-            } = {};
-            if (llamaProxy !== undefined) {
-              serverDeps.llamaProxy = llamaProxy;
-            }
-            if (decisionProxy !== undefined) {
-              serverDeps.decisionProxy = decisionProxy;
-            }
-            if (decisionModelsDir !== undefined) {
-              serverDeps.decisionModelsDir = decisionModelsDir;
-            }
-            if (ensureSttBackendRunning !== undefined) {
-              serverDeps.ensureSttBackendRunning = ensureSttBackendRunning;
-            }
-            if (onSTTRequestStart !== undefined) {
-              serverDeps.onSTTRequestStart = onSTTRequestStart;
-            }
-            if (onSTTRequestComplete !== undefined) {
-              serverDeps.onSTTRequestComplete = onSTTRequestComplete;
-            }
-            if (ensureSupertonicRunning !== undefined) {
-              serverDeps.ensureSupertonicRunning = ensureSupertonicRunning;
-            }
-            if (restartSupertonicBackend !== undefined) {
-              serverDeps.restartSupertonicBackend = restartSupertonicBackend;
-            }
-            if (ensureWhisperCppRunning !== undefined) {
-              serverDeps.ensureWhisperCppRunning = ensureWhisperCppRunning as
-                | ((variant?: string) => Promise<void>)
-                | null;
-            }
-            if (restartWhisperCppBackend !== undefined) {
-              serverDeps.restartWhisperCppBackend = restartWhisperCppBackend;
-            }
-            if (loadLlamaApi) {
-              serverDeps.loadLlamaApi = loadLlamaApi;
-            }
-            if (ensureTTSBackendRunning !== undefined) {
-              serverDeps.ensureTTSBackendRunning = ensureTTSBackendRunning;
-            }
-            if (restartTTSBackend !== undefined) {
-              serverDeps.restartTTSBackend = restartTTSBackend;
-            }
-            if (onTTSRequestStart !== undefined) {
-              serverDeps.onTTSRequestStart = onTTSRequestStart;
-            }
-            if (onTTSRequestComplete !== undefined) {
-              serverDeps.onTTSRequestComplete = onTTSRequestComplete;
-            }
-            server = new LocalAIServer(serverDeps);
-          } catch (error) {
-            console.error("[Server] Failed to create server:", error);
-            return { success: false, error: getErrorMessage(error) };
-          }
-        }
-
-        const desktopTtsEnabled = Boolean(config.tts?.enabled);
-        if (typeof setTTSBackend === "function") {
-          setTTSBackend(config.tts?.pytorchBackend);
-        }
-        if (!desktopTtsEnabled && typeof stopTTSBackend === "function") {
-          try {
-            stopTTSBackend();
-          } catch (error) {
-            console.warn(
-              "[Server] Failed to stop GPT-SoVITS backend while TTS is disabled:",
-              error,
-            );
-          }
-        }
-
-        const shareOnNetwork = Boolean(config.shareOnNetwork);
-        const desiredHost = shareOnNetwork ? DESKTOP_BIND_HOST : LOOPBACK_HOST;
-        const desiredPort =
-          config.serverPort === undefined
-            ? DEFAULT_SERVICE_PORTS.server
-            : Number(config.serverPort);
-        const internalPorts = resolveDesktopInternalPorts(config.internalPorts);
-        const portErrors = validateDesktopServicePorts(
-          desiredPort,
-          config.internalPorts,
-        );
-        if (portErrors.length > 0) {
-          lastServerError = portErrors.join("; ");
-          return { success: false, error: lastServerError };
-        }
+    async function start(config: ServerRuntimeConfig) {
+      configureModelSafety(config.modelSafety);
+      if (!server) {
         try {
-          await setLlamaServerPort?.(internalPorts.llamaServer);
-          await setDecisionLlamaServerPort?.(internalPorts.decisionLlamaServer);
-          await setPythonServicePorts?.({
-            gptSovits: internalPorts.gptSovits,
-            fasterWhisper: internalPorts.fasterWhisper,
-            supertonic: internalPorts.supertonic,
-          });
-          await setWhisperCppPort?.(internalPorts.whisperCpp);
+          const serverDeps: {
+            loadLlamaApi?: () => Promise<unknown>;
+            ensureTTSBackendRunning?: (() => void | Promise<void>) | null;
+            restartTTSBackend?:
+              | ((reason: string) => void | Promise<void>)
+              | null;
+            ensureSupertonicRunning?: (() => void | Promise<void>) | null;
+            restartSupertonicBackend?:
+              | ((reason: string) => void | Promise<void>)
+              | null;
+            ensureWhisperCppRunning?:
+              | ((variant?: string) => Promise<void>)
+              | null;
+            restartWhisperCppBackend?:
+              | ((reason: string) => void | Promise<void>)
+              | null;
+            ensureSttBackendRunning?: (() => void | Promise<void>) | null;
+            onSTTRequestStart?: (() => void) | null;
+            onSTTRequestComplete?: (() => void) | null;
+            onTTSRequestStart?: (() => void) | null;
+            onTTSRequestComplete?: (() => void) | null;
+            llamaProxy?: {
+              ensureForRequest: (req: {
+                modelPath: string;
+                mmprojPath?: string;
+                ctxSize?: number;
+                backend?: string;
+              }) => Promise<string>;
+              markRequestComplete: () => void;
+              getEndpoint?: () => string;
+            } | null;
+            decisionProxy?: {
+              ensureForRequest: (req: {
+                modelPath: string;
+                mmprojPath?: string;
+                ctxSize?: number;
+                backend?: string;
+              }) => Promise<string>;
+              markRequestComplete: () => void;
+              getEndpoint?: () => string;
+            } | null;
+            decisionModelsDir?: string;
+          } = {};
+          if (llamaProxy !== undefined) {
+            serverDeps.llamaProxy = llamaProxy;
+          }
+          if (decisionProxy !== undefined) {
+            serverDeps.decisionProxy = decisionProxy;
+          }
+          if (decisionModelsDir !== undefined) {
+            serverDeps.decisionModelsDir = decisionModelsDir;
+          }
+          if (ensureSttBackendRunning !== undefined) {
+            serverDeps.ensureSttBackendRunning = ensureSttBackendRunning;
+          }
+          if (onSTTRequestStart !== undefined) {
+            serverDeps.onSTTRequestStart = onSTTRequestStart;
+          }
+          if (onSTTRequestComplete !== undefined) {
+            serverDeps.onSTTRequestComplete = onSTTRequestComplete;
+          }
+          if (ensureSupertonicRunning !== undefined) {
+            serverDeps.ensureSupertonicRunning = ensureSupertonicRunning;
+          }
+          if (restartSupertonicBackend !== undefined) {
+            serverDeps.restartSupertonicBackend = restartSupertonicBackend;
+          }
+          if (ensureWhisperCppRunning !== undefined) {
+            serverDeps.ensureWhisperCppRunning = ensureWhisperCppRunning as
+              | ((variant?: string) => Promise<void>)
+              | null;
+          }
+          if (restartWhisperCppBackend !== undefined) {
+            serverDeps.restartWhisperCppBackend = restartWhisperCppBackend;
+          }
+          if (loadLlamaApi) {
+            serverDeps.loadLlamaApi = loadLlamaApi;
+          }
+          if (ensureTTSBackendRunning !== undefined) {
+            serverDeps.ensureTTSBackendRunning = ensureTTSBackendRunning;
+          }
+          if (restartTTSBackend !== undefined) {
+            serverDeps.restartTTSBackend = restartTTSBackend;
+          }
+          if (onTTSRequestStart !== undefined) {
+            serverDeps.onTTSRequestStart = onTTSRequestStart;
+          }
+          if (onTTSRequestComplete !== undefined) {
+            serverDeps.onTTSRequestComplete = onTTSRequestComplete;
+          }
+          server = new LocalAIServer(serverDeps);
         } catch (error) {
-          lastServerError = getErrorMessage(error);
-          return { success: false, error: lastServerError };
-        }
-
-        const serverConfig: {
-          llm: LocalAIServerLike["config"]["llm"];
-          stt: LocalAIServerLike["config"]["stt"];
-          tts: LocalAIServerLike["config"]["tts"];
-          server: LocalAIServerLike["config"]["server"];
-          decision: LocalAIServerLike["config"]["decision"];
-        } = {
-          llm: {
-            modelPath: null,
-            defaultModelsDir: getModelsDir(config.customModelsPath),
-            backend: config.backend || "auto",
-            engine:
-              config.llmEngine === "node-llama" ? "node-llama" : "llama-server",
-            llmServerBackend: config.llmBackend || "auto",
-            temperature: config.temperature ?? 0.7,
-            maxTokens: config.maxTokens ?? 2048,
-            contextSize: config.contextSize ?? 4096,
-            threads: config.threads,
-            batchSize: config.batchSize,
-            ubatchSize: config.ubatchSize,
-            flashAttention: config.flashAttention,
-            cacheTypeK: config.cacheTypeK,
-            cacheTypeV: config.cacheTypeV,
-            ropeScaling: config.ropeScaling,
-            ropeScale: config.ropeScale,
-            gpuLayers:
-              config.gpuLayers === 99 || config.gpuLayers === -1
-                ? "auto"
-                : (config.gpuLayers ?? "auto"),
-            llamaServerUrl: buildHttpEndpoint(
-              LOOPBACK_HOST,
-              internalPorts.llamaServer,
-            ),
-          },
-          stt: {
-            modelPath: null,
-            proxyUrl: buildHttpEndpoint(
-              LOOPBACK_HOST,
-              internalPorts.fasterWhisper,
-            ),
-            whisperCppUrl: buildHttpEndpoint(
-              LOOPBACK_HOST,
-              internalPorts.whisperCpp,
-            ),
-            model: config.stt?.model || "tiny",
-            language: config.stt?.language || "auto",
-            engine:
-              config.stt?.engine === "whispercpp" ? "whispercpp" : "python",
-            ...(config.stt?.variant ? { variant: config.stt.variant } : {}),
-          },
-          tts: {
-            proxyUrl: buildHttpEndpoint(LOOPBACK_HOST, internalPorts.gptSovits),
-            supertonicUrl: buildHttpEndpoint(
-              LOOPBACK_HOST,
-              internalPorts.supertonic,
-            ),
-            enabled: desktopTtsEnabled,
-            engine:
-              config.tts?.engine === "supertonic" ? "supertonic" : "gpt-sovits",
-          },
-          server: {
-            shareOnNetwork,
-            host: desiredHost,
-            port: desiredPort,
-          },
-          decision: {
-            modelsDir:
-              getDecisionModelsDir?.(config.customModelsPath) ??
-              decisionModelsDir ??
-              null,
-            backend: config.decisionBackend || "auto",
-            contextSize: config.decisionContextSize ?? 4096,
-          },
-        };
-
-        if (config.model) {
-          const modelsDir = getModelsDir(config.customModelsPath);
-          const llmPath = path.join(modelsDir, config.model);
-          if (fs.existsSync(llmPath)) {
-            serverConfig.llm.modelPath = llmPath;
-            console.log("[Server] LLM model:", config.model);
-          } else {
-            console.warn("[Server] Model not found:", config.model);
-          }
-        }
-
-        if (server.getStatus().running) {
-          console.log("[Server] Already running, updating config");
-          console.log(
-            "[Server] Old LLM model path:",
-            server.config.llm.modelPath,
-          );
-          console.log(
-            "[Server] New LLM model path:",
-            serverConfig.llm.modelPath,
-          );
-
-          Object.assign(server.config.llm, serverConfig.llm);
-          Object.assign(server.config.stt, serverConfig.stt);
-          Object.assign(server.config.tts, serverConfig.tts);
-          Object.assign(server.config.server, serverConfig.server);
-          Object.assign(server.config.decision, serverConfig.decision);
-          const previousHost = server.host;
-          const previousPort = server.port;
-          const hostChanged = previousHost !== desiredHost;
-          const portChanged = previousPort !== desiredPort;
-          server.host = desiredHost;
-          server.port = desiredPort;
-
-          if (hostChanged || portChanged) {
-            console.log(
-              `[Server] Binding changed from ${previousHost}:${previousPort} to ${desiredHost}:${desiredPort}, restarting listener...`,
-            );
-            await server.stop();
-            await server.start();
-          }
-
-          console.log(
-            "[Server] Updated LLM model path:",
-            server.config.llm.modelPath,
-          );
-          console.log("[Server] Config updated successfully");
-          lastServerError = null;
-          return { success: true, ...server.getStatus() };
-        }
-
-        try {
-          const whisperModelName = "ggml-base.en.bin";
-          const devSttPath = path.join(
-            baseDir,
-            "server",
-            "models",
-            "whisper",
-            whisperModelName,
-          );
-          const prodSttPath = path.join(
-            baseDir,
-            "server",
-            "models",
-            "whisper",
-            whisperModelName,
-          );
-          const sttPath = process.env.VITE_DEV_SERVER_URL
-            ? devSttPath
-            : prodSttPath;
-
-          console.log("[Server] Checking STT model at:", sttPath);
-          if (fs.existsSync(sttPath)) {
-            serverConfig.stt.modelPath = sttPath;
-            console.log("[Server] STT model found:", whisperModelName);
-          } else {
-            console.warn("[Server] STT model not found at:", sttPath);
-          }
-
-          console.log(
-            "[Server] Final serverConfig:",
-            JSON.stringify(serverConfig, null, 2),
-          );
-
-          await server.initialize(serverConfig);
-          server.host = desiredHost;
-          server.port = desiredPort;
-          await server.start();
-
-          const status = server.getStatus();
-          console.log("[Server] Started:", status);
-          lastServerError = null;
-          return { success: true, ...status };
-        } catch (error) {
-          console.error("[Server] Start error:", error);
-          lastServerError = getErrorMessage(error);
+          console.error("[Server] Failed to create server:", error);
           return { success: false, error: getErrorMessage(error) };
         }
-      },
-    );
+      }
 
-    ipcMain.handle("server:stop", async () => {
+      const desktopTtsEnabled = Boolean(config.tts?.enabled);
+      if (typeof setTTSBackend === "function") {
+        setTTSBackend(config.tts?.pytorchBackend);
+      }
+      if (!desktopTtsEnabled && typeof stopTTSBackend === "function") {
+        try {
+          stopTTSBackend();
+        } catch (error) {
+          console.warn(
+            "[Server] Failed to stop GPT-SoVITS backend while TTS is disabled:",
+            error,
+          );
+        }
+      }
+
+      const shareOnNetwork = Boolean(config.shareOnNetwork);
+      const desiredHost = shareOnNetwork ? DESKTOP_BIND_HOST : LOOPBACK_HOST;
+      const desiredPort =
+        config.serverPort === undefined
+          ? DEFAULT_SERVICE_PORTS.server
+          : Number(config.serverPort);
+      const internalPorts = resolveDesktopInternalPorts(config.internalPorts);
+      const portErrors = validateDesktopServicePorts(
+        desiredPort,
+        config.internalPorts,
+      );
+      if (portErrors.length > 0) {
+        lastServerError = portErrors.join("; ");
+        return { success: false, error: lastServerError };
+      }
+      try {
+        await setLlamaServerPort?.(internalPorts.llamaServer);
+        await setDecisionLlamaServerPort?.(internalPorts.decisionLlamaServer);
+        await setPythonServicePorts?.({
+          gptSovits: internalPorts.gptSovits,
+          fasterWhisper: internalPorts.fasterWhisper,
+          supertonic: internalPorts.supertonic,
+        });
+        await setWhisperCppPort?.(internalPorts.whisperCpp);
+      } catch (error) {
+        lastServerError = getErrorMessage(error);
+        return { success: false, error: lastServerError };
+      }
+
+      const serverConfig: {
+        llm: LocalAIServerLike["config"]["llm"];
+        stt: LocalAIServerLike["config"]["stt"];
+        tts: LocalAIServerLike["config"]["tts"];
+        server: LocalAIServerLike["config"]["server"];
+        decision: LocalAIServerLike["config"]["decision"];
+      } = {
+        llm: {
+          modelPath: null,
+          defaultModelsDir: getModelsDir(config.customModelsPath),
+          backend: config.backend || "auto",
+          engine:
+            config.llmEngine === "node-llama" ? "node-llama" : "llama-server",
+          llmServerBackend: config.llmBackend || "auto",
+          temperature: config.temperature ?? 0.7,
+          maxTokens: config.maxTokens ?? 2048,
+          contextSize: config.contextSize ?? 4096,
+          threads: config.threads,
+          batchSize: config.batchSize,
+          ubatchSize: config.ubatchSize,
+          flashAttention: config.flashAttention,
+          cacheTypeK: config.cacheTypeK,
+          cacheTypeV: config.cacheTypeV,
+          ropeScaling: config.ropeScaling,
+          ropeScale: config.ropeScale,
+          gpuLayers:
+            config.gpuLayers === 99 || config.gpuLayers === -1
+              ? "auto"
+              : (config.gpuLayers ?? "auto"),
+          llamaServerUrl: buildHttpEndpoint(
+            LOOPBACK_HOST,
+            internalPorts.llamaServer,
+          ),
+        },
+        stt: {
+          modelPath: null,
+          proxyUrl: buildHttpEndpoint(
+            LOOPBACK_HOST,
+            internalPorts.fasterWhisper,
+          ),
+          whisperCppUrl: buildHttpEndpoint(
+            LOOPBACK_HOST,
+            internalPorts.whisperCpp,
+          ),
+          model: config.stt?.model || "tiny",
+          language: config.stt?.language || "auto",
+          engine: config.stt?.engine === "whispercpp" ? "whispercpp" : "python",
+          ...(config.stt?.variant ? { variant: config.stt.variant } : {}),
+        },
+        tts: {
+          proxyUrl: buildHttpEndpoint(LOOPBACK_HOST, internalPorts.gptSovits),
+          supertonicUrl: buildHttpEndpoint(
+            LOOPBACK_HOST,
+            internalPorts.supertonic,
+          ),
+          enabled: desktopTtsEnabled,
+          engine:
+            config.tts?.engine === "supertonic" ? "supertonic" : "gpt-sovits",
+        },
+        server: {
+          shareOnNetwork,
+          host: desiredHost,
+          port: desiredPort,
+        },
+        decision: {
+          modelsDir:
+            getDecisionModelsDir?.(config.customModelsPath) ??
+            decisionModelsDir ??
+            null,
+          backend: config.decisionBackend || "auto",
+          contextSize: config.decisionContextSize ?? 4096,
+        },
+      };
+
+      if (config.model) {
+        const modelsDir = getModelsDir(config.customModelsPath);
+        const llmPath = path.join(modelsDir, config.model);
+        if (fs.existsSync(llmPath)) {
+          serverConfig.llm.modelPath = llmPath;
+          console.log("[Server] LLM model:", config.model);
+        } else {
+          console.warn("[Server] Model not found:", config.model);
+        }
+      }
+
+      if (server.getStatus().running) {
+        console.log("[Server] Already running, updating config");
+        console.log(
+          "[Server] Old LLM model path:",
+          server.config.llm.modelPath,
+        );
+        console.log("[Server] New LLM model path:", serverConfig.llm.modelPath);
+
+        Object.assign(server.config.llm, serverConfig.llm);
+        Object.assign(server.config.stt, serverConfig.stt);
+        Object.assign(server.config.tts, serverConfig.tts);
+        Object.assign(server.config.server, serverConfig.server);
+        Object.assign(server.config.decision, serverConfig.decision);
+        const previousHost = server.host;
+        const previousPort = server.port;
+        const hostChanged = previousHost !== desiredHost;
+        const portChanged = previousPort !== desiredPort;
+        server.host = desiredHost;
+        server.port = desiredPort;
+
+        if (hostChanged || portChanged) {
+          console.log(
+            `[Server] Binding changed from ${previousHost}:${previousPort} to ${desiredHost}:${desiredPort}, restarting listener...`,
+          );
+          await server.stop();
+          await server.start();
+        }
+
+        console.log(
+          "[Server] Updated LLM model path:",
+          server.config.llm.modelPath,
+        );
+        console.log("[Server] Config updated successfully");
+        lastServerError = null;
+        return { success: true, ...server.getStatus() };
+      }
+
+      try {
+        const whisperModelName = "ggml-base.en.bin";
+        const devSttPath = path.join(
+          baseDir,
+          "server",
+          "models",
+          "whisper",
+          whisperModelName,
+        );
+        const prodSttPath = path.join(
+          baseDir,
+          "server",
+          "models",
+          "whisper",
+          whisperModelName,
+        );
+        const sttPath = process.env.VITE_DEV_SERVER_URL
+          ? devSttPath
+          : prodSttPath;
+
+        console.log("[Server] Checking STT model at:", sttPath);
+        if (fs.existsSync(sttPath)) {
+          serverConfig.stt.modelPath = sttPath;
+          console.log("[Server] STT model found:", whisperModelName);
+        } else {
+          console.warn("[Server] STT model not found at:", sttPath);
+        }
+
+        console.log(
+          "[Server] Final serverConfig:",
+          JSON.stringify(serverConfig, null, 2),
+        );
+
+        await server.initialize(serverConfig);
+        server.host = desiredHost;
+        server.port = desiredPort;
+        await server.start();
+
+        const status = server.getStatus();
+        console.log("[Server] Started:", status);
+        lastServerError = null;
+        return { success: true, ...status };
+      } catch (error) {
+        console.error("[Server] Start error:", error);
+        lastServerError = getErrorMessage(error);
+        return { success: false, error: getErrorMessage(error) };
+      }
+    }
+
+    async function stop() {
       console.log("[Server] Stopping...");
 
       if (!server) {
@@ -556,7 +567,7 @@ export function createLocalServerManager({
         lastServerError = getErrorMessage(error);
         return { success: false, error: getErrorMessage(error) };
       }
-    });
+    }
 
     ipcMain.handle("server:status", async () => {
       if (!server) {
@@ -573,103 +584,11 @@ export function createLocalServerManager({
     });
   }
 
-  function autoStart() {
-    setTimeout(async () => {
-      try {
-        if (!server) {
-          const serverDeps: {
-            loadLlamaApi?: () => Promise<unknown>;
-            llamaProxy?: LocalServerManagerDeps["llamaProxy"];
-            decisionProxy?: LocalServerManagerDeps["decisionProxy"];
-            decisionModelsDir?: string;
-            ensureTTSBackendRunning?: (() => void | Promise<void>) | null;
-            restartTTSBackend?:
-              | ((reason: string) => void | Promise<void>)
-              | null;
-            onTTSRequestStart?: (() => void) | null;
-            onTTSRequestComplete?: (() => void) | null;
-          } = {};
-          if (loadLlamaApi) {
-            serverDeps.loadLlamaApi = loadLlamaApi;
-          }
-          if (llamaProxy !== undefined) serverDeps.llamaProxy = llamaProxy;
-          if (decisionProxy !== undefined)
-            serverDeps.decisionProxy = decisionProxy;
-          if (decisionModelsDir !== undefined)
-            serverDeps.decisionModelsDir = decisionModelsDir;
-          if (ensureTTSBackendRunning !== undefined) {
-            serverDeps.ensureTTSBackendRunning = ensureTTSBackendRunning;
-          }
-          if (restartTTSBackend !== undefined) {
-            serverDeps.restartTTSBackend = restartTTSBackend;
-          }
-          if (onTTSRequestStart !== undefined) {
-            serverDeps.onTTSRequestStart = onTTSRequestStart;
-          }
-          if (onTTSRequestComplete !== undefined) {
-            serverDeps.onTTSRequestComplete = onTTSRequestComplete;
-          }
-          server = new LocalAIServer(serverDeps);
-        }
+  function restartIfRunning() {
+    if (restartPromise) return restartPromise;
+    restartPromise = enqueue(async () => {
+      if (!server || !server.getStatus().running) return;
 
-        if (server.getStatus().running) {
-          console.log("[Server] Auto-start skipped: already running");
-          return;
-        }
-
-        const serverConfig = {
-          llm: {
-            modelPath: null,
-            temperature: 0.7,
-            maxTokens: 2048,
-            contextSize: 4096,
-            gpuLayers: "auto",
-          },
-          stt: {
-            proxyUrl: buildHttpEndpoint(
-              LOOPBACK_HOST,
-              DEFAULT_SERVICE_PORTS.fasterWhisper,
-            ),
-          },
-          tts: {
-            proxyUrl: buildHttpEndpoint(
-              LOOPBACK_HOST,
-              DEFAULT_SERVICE_PORTS.gptSovits,
-            ),
-          },
-          decision: {
-            modelsDir: decisionModelsDir ?? null,
-          },
-        };
-
-        console.log(
-          "[Server] Initializing with config:",
-          JSON.stringify(serverConfig, null, 2),
-        );
-
-        await server.initialize(serverConfig);
-        await server.start();
-        console.log(
-          `[Server] HTTP proxy server started on port ${server.port}`,
-        );
-      } catch (error) {
-        console.error("[Server] Failed to auto-start:", getErrorMessage(error));
-      }
-    }, 2000);
-  }
-
-  async function restartIfRunning() {
-    if (restartPromise) {
-      return restartPromise;
-    }
-
-    if (!server || !server.getStatus().running) {
-      return;
-    }
-
-    console.log("[Server] Restarting HTTP server...");
-
-    restartPromise = (async () => {
       try {
         await server.stop();
 
@@ -695,30 +614,22 @@ export function createLocalServerManager({
           return;
         }
         console.error("[Server] Restart error:", err);
-      } finally {
-        restartPromise = null;
       }
-    })();
+    }).finally(() => {
+      restartPromise = null;
+    });
 
     return restartPromise;
   }
 
   function stopIfRunning() {
-    if (!server) {
-      return;
-    }
-
-    try {
-      console.log("[Server] Stopping AI server...");
-      server.stop();
-    } catch (error) {
-      console.error("[Server] Stop error:", error);
-    }
+    return enqueue(async () => {
+      await server?.stop();
+    }).catch((error) => console.error("[Server] Stop error:", error));
   }
 
   return {
     registerIPCHandlers,
-    autoStart,
     restartIfRunning,
     stopIfRunning,
   };

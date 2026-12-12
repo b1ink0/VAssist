@@ -698,6 +698,8 @@ export const VASSIST_SETTINGS_SECTIONS: readonly VAssistSettingsSectionId[] = [
 ];
 
 export const VASSIST_SETTINGS_FIELDS: readonly VAssistSettingsFieldId[] = [
+  "llm.desktop-local.modelSafety",
+  "llm.android-local.modelSafety",
   ...(
     ["openai", "ollama", "desktop-local", "android-local", "chromeAi"] as const
   ).flatMap((provider) =>

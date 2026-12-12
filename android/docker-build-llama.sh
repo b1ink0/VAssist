@@ -80,7 +80,7 @@ SRC_LIBS="-L$INSTALL_DIR/lib"
     "$JNI_CPP" \
     -o "$OUT_DIR/libllama-android.so" \
     $SRC_LIBS \
-    -lllama -lllama-common -lmtmd -llog -landroid
+    -lllama -lllama-common -lmtmd -lggml -lggml-base -llog -landroid -Wl,--no-undefined -Wl,-z,max-page-size=16384
 
 # Stage every runtime .so needed on-device:
 #   - lib/  : libggml, libggml-base, libllama, libllama-common, libmtmd ...

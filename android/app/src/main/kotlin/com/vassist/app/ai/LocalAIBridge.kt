@@ -156,9 +156,7 @@ class LocalAIBridge(
 
     /**
      * Set the on-device LLM compute unit ("auto" | "cpu" | "gpu" | "npu").
-     * Releases the currently loaded model so the next chat request re-loads
-     * it on the requested device (silently falls back to CPU when the
-     * accelerator is unavailable).
+     * The next chat request applies the new compute unit at the load boundary.
      */
     @JavascriptInterface
     fun setLLMComputeUnit(unit: String) {
@@ -170,6 +168,9 @@ class LocalAIBridge(
     /** Currently requested compute unit for the on-device LLM. */
     @JavascriptInterface
     fun getLLMComputeUnit(): String = server.getLLMComputeUnit()
+
+    @JavascriptInterface
+    fun setModelSafety(mode: String) = ModelSafety.configure(mode)
 
     /**
      * Registered ggml backends/devices, e.g.

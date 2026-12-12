@@ -55,7 +55,7 @@ export class ChatSessionRuntime {
   private completeSpeechSessions: string[] = [];
   private readonly speechListeners = new Set<() => void>();
   private speak: ((index: number, text: string) => Promise<void>) | undefined;
-  private readonly aborters = new Set<() => void>();
+  private generationController = new AbortController();
 
   constructor(private readonly store: AppStore) {}
 
@@ -161,8 +161,9 @@ export class ChatSessionRuntime {
   cancel(): void {
     this.epoch++;
     this.pending = undefined;
-    for (const abort of this.aborters) abort();
-    this.aborters.clear();
+    const old = this.generationController;
+    this.generationController = new AbortController();
+    old.abort();
     this.store.setState({
       playingMessageIndex: null,
       loadingMessageIndex: null,
@@ -174,13 +175,8 @@ export class ChatSessionRuntime {
   }
 
   generation(): { isCurrent: () => boolean; signal: AbortSignal } {
-    const epoch = this.epoch;
-    const controller = new AbortController();
-    this.aborters.add(() => controller.abort());
-    return {
-      isCurrent: () => epoch === this.epoch && !controller.signal.aborted,
-      signal: controller.signal,
-    };
+    const { signal } = this.generationController;
+    return { isCurrent: () => !signal.aborted, signal };
   }
 
   snapshot(): ChatSessionState {
@@ -198,6 +194,9 @@ export class ChatSessionRuntime {
 
   apply(state: ChatSessionState): void {
     const previous = this.store.getState();
+    const knownIds = new Set(
+      previous.chatMessages.map((message) => message.id),
+    );
     this.store.setState({
       ...state,
       ...(previous.currentChatId !== state.currentChatId
@@ -206,9 +205,7 @@ export class ChatSessionRuntime {
       ...(state.chatMessages.length > 0 &&
       (previous.currentChatId !== state.currentChatId ||
         state.chatMessages.some(
-          (message) =>
-            message.role === "user" &&
-            !previous.chatMessages.some((old) => old.id === message.id),
+          (message) => message.role === "user" && !knownIds.has(message.id),
         ))
         ? { isChatContainerVisible: true, isChatInputVisible: true }
         : {}),

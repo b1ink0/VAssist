@@ -5,6 +5,7 @@
  * All settings are editable via the Control Panel Config tab.
  */
 
+import { isModelSafetyMode, type ModelSafetyMode } from "./modelSafety";
 import type { SystemPromptProfile } from "./promptConfig";
 import {
   DEFAULT_ENDPOINTS,
@@ -465,6 +466,7 @@ export const DefaultAIConfig = {
 
   "android-local": {
     ...DefaultLLMSamplingParameters,
+    modelSafety: "safe" as ModelSafetyMode,
     contextSize: 4096,
     selectedBackendProfileId: "",
     endpoint: ANDROID_LOCAL_SERVER.baseUrl,
@@ -499,6 +501,7 @@ export const DefaultAIConfig = {
   "desktop-local": {
     ...DefaultLLMSamplingParameters,
     ...DefaultLLMRuntimeParameters,
+    modelSafety: "safe" as ModelSafetyMode,
     llmEngine: "llama-server" as "node-llama" | "llama-server",
     llmBackend: "auto",
     selectedBackendProfileId: "",
@@ -740,7 +743,7 @@ type WidenConfigValue<T> = T extends string
 export type AIConfig = WidenConfigValue<typeof DefaultAIConfig> & {
   openai: LLMSamplingParameters;
   ollama: LLMSamplingParameters;
-  "android-local": LLMSamplingParameters;
+  "android-local": LLMSamplingParameters & { modelSafety: ModelSafetyMode };
   "desktop-local": LLMParameters;
 };
 /** Provider identities and section keys come from the same configuration definition. */
@@ -786,6 +789,11 @@ export function validateAIConfig(
 
   if (!config.provider) {
     errors.push("Provider not selected");
+  }
+  for (const provider of ["android-local", "desktop-local"] as const) {
+    const mode = config[provider]?.modelSafety;
+    if (mode !== undefined && !isModelSafetyMode(mode))
+      errors.push("Invalid model loading safety for " + provider);
   }
   const providerKey =
     config.provider === AIProviders.CHROME_AI ? "chromeAi" : config.provider;

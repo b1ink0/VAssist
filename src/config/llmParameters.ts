@@ -1,3 +1,5 @@
+import type { ModelSafetyMode } from "./modelSafety";
+
 export interface LLMSamplingParameters {
   samplingEnabled?: boolean | undefined;
   temperature?: number | undefined;
@@ -16,6 +18,7 @@ export interface LLMSamplingParameters {
 }
 
 export interface LLMRuntimeParameters {
+  modelSafety?: ModelSafetyMode | undefined;
   contextSize?: number | undefined;
   gpuLayers?: number | undefined;
   threads?: number | undefined;

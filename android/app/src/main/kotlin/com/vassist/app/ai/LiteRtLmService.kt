@@ -138,7 +138,16 @@ class LiteRtLmService(private val context: Context) {
             cacheDir = context.cacheDir.absolutePath
         )
         releaseInternal()
-        engine = Engine(config).also { it.initialize() }
+        ModelSafety.checkLoad(context, java.io.File(modelPath), maxContextTokens ?: 0)
+        val candidate = Engine(config)
+        try {
+            candidate.initialize()
+        } catch (failure: Throwable) {
+            runCatching { candidate.close() }
+            throw failure
+        }
+        engine = candidate
+        isInitialized = true
         activeBackend = describeBackend(mainBackend)
     }
 
@@ -187,6 +196,7 @@ class LiteRtLmService(private val context: Context) {
         }
 
         activeConversation?.close()
+        activeConversation = null
 
         // Try creating conversation; on modality mismatch, rebuild engine
         // with reduced capabilities and retry once.
@@ -210,11 +220,15 @@ class LiteRtLmService(private val context: Context) {
                 newVision = Backend.CPU()
                 newAudio = null
                 Log.i(TAG, "[LLM-backend] no audio encoder — retrying with vision-only (CPU)")
-            } else {
-                // Vision or unknown failure — fall back to text-only
+            } else if (errMsg.contains("VISION_ENCODER", ignoreCase = true) ||
+                errMsg.contains("Vision executor", ignoreCase = true) ||
+                errMsg.contains("IMAGE_ENCODER", ignoreCase = true)) {
+                // A context or memory failure must never disable vision.
                 newVision = null
                 newAudio = null
-                Log.i(TAG, "[LLM-backend] multimodal encoder failed — falling back to text-only")
+                Log.i(TAG, "[LLM-backend] vision encoder unavailable")
+            } else {
+                throw first
             }
             // Don't downgrade further than what already worked before
             if (prevCaps != null &&
@@ -224,20 +238,24 @@ class LiteRtLmService(private val context: Context) {
             }
 
             initializeEngine(modelPath, resolveActiveBackend(), newVision, newAudio)
-            modelCapabilities[modelPath] = ModelCaps(newVision, newAudio)
             conversation = engine!!.createConversation(config)
+            modelCapabilities[modelPath] = ModelCaps(newVision, newAudio)
             activeConversation = conversation
         }
 
-        // Send message with all content parts
-        val contentsToSend = Contents.of(*parts.toTypedArray())
-        conversation.sendMessageAsync(contentsToSend).collect { message ->
-            val text = message.contents.contents
-                .filterIsInstance<com.google.ai.edge.litertlm.Content.Text>()
-                .joinToString("") { it.text }
-            if (text.isNotEmpty()) emit(text)
+        try {
+            val contentsToSend = Contents.of(*parts.toTypedArray())
+            conversation.sendMessageAsync(contentsToSend).collect { message ->
+                val text = message.contents.contents
+                    .filterIsInstance<com.google.ai.edge.litertlm.Content.Text>()
+                    .joinToString("") { it.text }
+                if (text.isNotEmpty()) emit(text)
+            }
+            onUsage?.invoke(LLMUsage(conversation.getTokenCount(), maxContextTokens))
+        } finally {
+            activeConversation = null
+            runCatching { conversation.close() }
         }
-        onUsage?.invoke(LLMUsage(conversation.getTokenCount(), maxContextTokens))
     }.flowOn(engineDispatcher)
 
     suspend fun chatCompletionSync(

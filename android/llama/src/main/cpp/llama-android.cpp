@@ -1,5 +1,7 @@
 #include <android/log.h>
 #include <jni.h>
+#include <algorithm>
+#include <atomic>
 #include <iomanip>
 #include <cmath>
 #include <string>
@@ -19,11 +21,6 @@
 #define LOGw(...) __android_log_print(ANDROID_LOG_WARN, TAG, __VA_ARGS__)
 #define LOGd(...) __android_log_print(ANDROID_LOG_DEBUG, TAG, __VA_ARGS__)
 
-// Cache for JNI method IDs
-jclass la_int_var;
-jmethodID la_int_var_value;
-jmethodID la_int_var_inc;
-
 // Cached token string for incomplete UTF-8 sequences
 static std::string cached_token_chars;
 
@@ -31,7 +28,7 @@ static std::string cached_token_chars;
 static mtmd_context * mtmd_ctx = nullptr;
 
 // Abort flag - set to true to interrupt ongoing generation
-static volatile bool g_abort_generation = false;
+static std::atomic_bool g_abort_generation = false;
 
 
 // Check if string is valid UTF-8
@@ -327,18 +324,19 @@ Java_android_llama_cpp_LlamaAndroid_free_1sampler(JNIEnv *, jobject, jlong sampl
 extern "C"
 JNIEXPORT void JNICALL
 Java_android_llama_cpp_LlamaAndroid_kv_1cache_1clear(JNIEnv *, jobject, jlong context) {
+    g_abort_generation = false;
     llama_memory_clear(llama_get_memory(reinterpret_cast<llama_context *>(context)), false);
 }
 
 extern "C"
 JNIEXPORT jint JNICALL
-Java_android_llama_cpp_LlamaAndroid_completion_1init(
+Java_android_llama_cpp_LlamaAndroid_prefill(
         JNIEnv *env,
         jobject,
         jlong context_pointer,
         jlong batch_pointer,
         jstring jtext,
-        jint n_len
+        jint batch_capacity
 ) {
     cached_token_chars.clear();
     
@@ -346,46 +344,39 @@ Java_android_llama_cpp_LlamaAndroid_completion_1init(
     const auto context = reinterpret_cast<llama_context *>(context_pointer);
     const auto batch = reinterpret_cast<llama_batch *>(batch_pointer);
     
-    const auto tokens_list = common_tokenize(context, text, true, true);
-    
-    auto n_ctx = llama_n_ctx(context);
-    auto n_kv_req = tokens_list.size() + n_len;
-    
-    LOGi("Prompt tokens: %zu, n_len: %d, n_ctx: %d, n_kv_req: %zu", 
-         tokens_list.size(), n_len, n_ctx, n_kv_req);
-    
-    if (n_kv_req > n_ctx) {
-        LOGe("error: n_kv_req (%zu) > n_ctx (%d)", n_kv_req, n_ctx);
-    }
-    
-    // Clear batch and add prompt tokens
-    common_batch_clear(*batch);
-    for (size_t i = 0; i < tokens_list.size(); i++) {
-        common_batch_add(*batch, tokens_list[i], i, { 0 }, false);
-    }
-    
-    // Enable logits for the last token
-    batch->logits[batch->n_tokens - 1] = true;
-    
-    if (llama_decode(context, *batch) != 0) {
-        LOGe("llama_decode() failed during prompt processing");
-    }
-    
+    if (!text) return 0;
+    const auto tokens = common_tokenize(context, text, true, true);
     env->ReleaseStringUTFChars(jtext, text);
-    
-    return batch->n_tokens;
+    if (tokens.empty() || tokens.size() >= llama_n_ctx(context)) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),
+                      "Prompt fills the model context. Shorten the chat or increase context size.");
+        return 0;
+    }
+
+    // The allocated batch and backend decode limit may both be smaller than the prompt.
+    const size_t limit = std::min<size_t>(llama_n_batch(context), batch_capacity);
+    if (!limit) return 0;
+    for (size_t start = 0; start < tokens.size(); start += limit) {
+        if (g_abort_generation) return 0;
+        common_batch_clear(*batch);
+        const size_t end = std::min(start + limit, tokens.size());
+        for (size_t i = start; i < end; ++i) {
+            common_batch_add(*batch, tokens[i], i, { 0 }, i + 1 == tokens.size());
+        }
+        if (llama_decode(context, *batch) != 0) return 0;
+    }
+    return static_cast<jint>(tokens.size());
 }
 
 extern "C"
 JNIEXPORT jstring JNICALL
-Java_android_llama_cpp_LlamaAndroid_completion_1loop(
+Java_android_llama_cpp_LlamaAndroid_decodeNext(
         JNIEnv * env,
         jobject,
         jlong context_pointer,
         jlong batch_pointer,
         jlong sampler_pointer,
-        jint n_len,
-        jobject intvar_ncur
+        jint n_cur
 ) {
     const auto context = reinterpret_cast<llama_context *>(context_pointer);
     const auto batch = reinterpret_cast<llama_batch *>(batch_pointer);
@@ -393,24 +384,10 @@ Java_android_llama_cpp_LlamaAndroid_completion_1loop(
     const auto model = llama_get_model(context);
     const auto vocab = llama_model_get_vocab(model);
     
-    // Cache JNI method IDs
-    if (!la_int_var) la_int_var = env->GetObjectClass(intvar_ncur);
-    if (!la_int_var_value) la_int_var_value = env->GetMethodID(la_int_var, "getValue", "()I");
-    if (!la_int_var_inc) la_int_var_inc = env->GetMethodID(la_int_var, "inc", "()V");
-    
-    // Sample next token
+    if (g_abort_generation) return nullptr;
     const auto new_token_id = llama_sampler_sample(sampler, context, -1);
-    const auto n_cur = env->CallIntMethod(intvar_ncur, la_int_var_value);
-    
-    // Check for end of generation or abort request
-    if (g_abort_generation || llama_vocab_is_eog(vocab, new_token_id) || n_cur >= n_len) {
-        if (g_abort_generation) {
-            LOGi("completion_loop: generation aborted by user");
-            g_abort_generation = false;  // reset for next generation
-        }
-        return nullptr;
-    }
-    
+    if (llama_vocab_is_eog(vocab, new_token_id)) return nullptr;
+
     // Convert token to string
     auto new_token_chars = common_token_to_piece(context, new_token_id);
     cached_token_chars += new_token_chars;
@@ -427,10 +404,9 @@ Java_android_llama_cpp_LlamaAndroid_completion_1loop(
     common_batch_clear(*batch);
     common_batch_add(*batch, new_token_id, n_cur, { 0 }, true);
     
-    env->CallVoidMethod(intvar_ncur, la_int_var_inc);
-    
     if (llama_decode(context, *batch) != 0) {
-        LOGe("llama_decode() failed");
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "Model decode failed. Retry with a shorter prompt.");
+        return nullptr;
     }
     
     return new_token;
@@ -554,15 +530,14 @@ Java_android_llama_cpp_LlamaAndroid_get_1image_1marker(JNIEnv *env, jobject) {
 }
 
 extern "C"
-JNIEXPORT jint JNICALL
-Java_android_llama_cpp_LlamaAndroid_completion_1init_1with_1images(
+JNIEXPORT jlong JNICALL
+Java_android_llama_cpp_LlamaAndroid_prefill_1with_1images(
         JNIEnv *env,
         jobject,
         jlong context_pointer,
         jlong batch_pointer,
         jobjectArray image_bytes_array,
-        jstring jtext,
-        jint max_tokens
+        jstring jtext
 ) {
     cached_token_chars.clear();
     
@@ -570,7 +545,7 @@ Java_android_llama_cpp_LlamaAndroid_completion_1init_1with_1images(
     const auto batch = reinterpret_cast<llama_batch *>(batch_pointer);
     
     if (mtmd_ctx == nullptr) {
-        LOGe("completion_init_with_images: mtmd_ctx is null - model does not support vision");
+        LOGe("prefill_with_images: mtmd_ctx is null - model does not support vision");
         LOGe("Please use a multimodal model (e.g., SmolVLM, Llama 3.2 Vision, etc.)");
         env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), 
                       "Model does not support vision - multimodal encoder (mmproj) not loaded. Use a vision-capable model.");
@@ -579,6 +554,7 @@ Java_android_llama_cpp_LlamaAndroid_completion_1init_1with_1images(
     
     // Get prompt text
     const auto text = env->GetStringUTFChars(jtext, 0);
+    if (!text) return 0;
     std::string prompt_str(text);
     env->ReleaseStringUTFChars(jtext, text);
     
@@ -596,7 +572,6 @@ Java_android_llama_cpp_LlamaAndroid_completion_1init_1with_1images(
         pos += media_marker.length();
     }
     
-    LOGi("Resolved Prompt (%zu chars, marker '%s'): %s", prompt_str.length(), media_marker.c_str(), prompt_str.c_str());
     
     // Create bitmaps from image bytes
     std::vector<mtmd_bitmap *> bitmaps;
@@ -627,7 +602,12 @@ Java_android_llama_cpp_LlamaAndroid_completion_1init_1with_1images(
             }
         }
         
-        env->ReleaseByteArrayElements(image_bytes, bytes, JNI_ABORT);
+        if (bytes) env->ReleaseByteArrayElements(image_bytes, bytes, JNI_ABORT);
+        env->DeleteLocalRef(image_bytes);
+    }
+    if (bitmaps.size() != static_cast<size_t>(num_images)) {
+        for (auto bmp : bitmaps) mtmd_bitmap_free(bmp);
+        return 0;
     }
     
     // Count how many media markers exist in prompt_str
@@ -699,6 +679,15 @@ Java_android_llama_cpp_LlamaAndroid_completion_1init_1with_1images(
     
     LOGi("Tokenized into %zu chunks. Beginning multimodal evaluation...", mtmd_input_chunks_size(chunks));
     
+    const size_t tokens = mtmd_helper_get_n_tokens(chunks);
+    if (!tokens || tokens >= llama_n_ctx(context)) {
+        for (auto bmp : bitmaps) mtmd_bitmap_free(bmp);
+        mtmd_input_chunks_free(chunks);
+        env->ThrowNew(env->FindClass("java/lang/IllegalArgumentException"),
+                      "Image and text fill the model context. Reduce attachments or shorten the chat.");
+        return 0;
+    }
+
     // Evaluate all chunks (this handles both text and image encoding/decoding)
     int64_t t_eval_start = ggml_time_ms();
     llama_pos n_past = 0;
@@ -708,7 +697,7 @@ Java_android_llama_cpp_LlamaAndroid_completion_1init_1with_1images(
         chunks,
         0,  // n_past
         0,  // seq_id
-        512,  // n_batch
+        std::min<uint32_t>(512, llama_n_batch(context)),  // n_batch
         true,  // logits_last
         &n_past
     );
@@ -725,7 +714,9 @@ Java_android_llama_cpp_LlamaAndroid_completion_1init_1with_1images(
     
     LOGi("Images and prompt processed successfully in %" PRId64 " ms, n_past = %d", t_eval_end - t_eval_start, n_past);
     
-    return (jint)n_past;
+    // M-RoPE positions differ from the number of occupied KV slots.
+    if (n_past <= 0) return 0;
+    return (static_cast<jlong>(tokens) << 32) | static_cast<uint32_t>(n_past);
 }
 
 // ============================================================================

@@ -74,6 +74,7 @@ class LlamaService(private val context: Context) {
                 throw IllegalStateException("Model file not found: ${modelFile.absolutePath}")
             }
 
+            ModelSafety.checkLoad(context, modelFile, contextSize)
             Log.i(TAG, "Loading LLM model: ${modelFile.absolutePath} (device=$device)")
 
             llama.load(
@@ -87,6 +88,7 @@ class LlamaService(private val context: Context) {
                 adsplibDir = stageLlamaAdspLibs().absolutePath
             )
 
+            isInitialized = true
             val info = llama.getModelInfo()
             modelName = info?.description ?: modelFile.name
             chatTemplate = info?.chatTemplate
@@ -94,12 +96,12 @@ class LlamaService(private val context: Context) {
             Log.i(TAG, "[LLM-backend] loaded model=$modelName device=$device " +
                 "backends=${llama.backendsInfo()}")
 
-            isInitialized = true
             loadedContextSize = if (contextSize > 0) contextSize else DEFAULT_CONTEXT_SIZE
 
             return modelFile.absolutePath
 
         } catch (e: Exception) {
+            if (isInitialized) release()
             Log.e(TAG, "Failed to initialize LLM", e)
             throw e
         }
@@ -269,13 +271,14 @@ class LlamaService(private val context: Context) {
      * Resolve model path from various sources
      * Priority: 1. Absolute path, 2. External storage, 3. Assets (will copy to cache)
      */
-    private fun resolveModelPath(modelPath: String?): File {
+    internal fun resolveModelPath(modelPath: String?): File {
         val externalModelsDir = File(context.getExternalFilesDir(null), "models/llm")
         externalModelsDir.mkdirs()
         
         if (modelPath != null && File(modelPath).isAbsolute) {
             val file = File(modelPath)
-            if (file.exists()) return file
+            require(file.isFile) { "Selected model is unavailable" }
+            return file
         }
         
         if (modelPath != null) {
@@ -288,7 +291,7 @@ class LlamaService(private val context: Context) {
         
         if (externalModelsDir.exists()) {
             val ggufFiles = externalModelsDir.listFiles { file -> 
-                file.extension.equals("gguf", ignoreCase = true) 
+                file.extension.equals("gguf", ignoreCase = true) && !file.name.startsWith("mmproj-", true)
             }
             if (!ggufFiles.isNullOrEmpty()) {
                 Log.i(TAG, "Found GGUF model in external: ${ggufFiles[0].name}")
@@ -304,7 +307,7 @@ class LlamaService(private val context: Context) {
         
         try {
             val assetFiles = context.assets.list("models/llm") ?: emptyArray()
-            val ggufFile = assetFiles.find { it.endsWith(".gguf", ignoreCase = true) }
+            val ggufFile = assetFiles.find { it.endsWith(".gguf", true) && !it.startsWith("mmproj-", true) }
             if (ggufFile != null) {
                 val copied = copyModelFromAssets("models/llm/$ggufFile")
                 if (copied != null) return copied

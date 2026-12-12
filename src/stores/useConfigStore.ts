@@ -1,3 +1,4 @@
+import { normalizeModelSafety } from "../config/modelSafety";
 import { create } from "zustand";
 import { devtools } from "zustand/middleware";
 import { immer } from "zustand/middleware/immer";
@@ -308,6 +309,9 @@ const normalizeAIConfig = (
     "android-local": {
       ...DefaultAIConfig["android-local"],
       ...(savedConfig?.["android-local"] ?? {}),
+      modelSafety: normalizeModelSafety(
+        savedConfig?.["android-local"]?.modelSafety,
+      ),
       routing: {
         ...DefaultAIConfig["android-local"].routing,
         ...(savedConfig?.["android-local"]?.routing ?? {}),
@@ -324,6 +328,9 @@ const normalizeAIConfig = (
     "desktop-local": {
       ...DefaultAIConfig["desktop-local"],
       ...(savedConfig?.["desktop-local"] ?? {}),
+      modelSafety: normalizeModelSafety(
+        savedConfig?.["desktop-local"]?.modelSafety,
+      ),
       internalPorts: resolveDesktopInternalPorts(
         savedConfig?.["desktop-local"]?.internalPorts,
       ),
@@ -731,6 +738,14 @@ const buildConfigsFromSetupData = (setupData: SetupData) => {
   const aiConfig = normalizeAIConfig({
     ...DefaultAIConfig,
     provider: setupData.llm?.provider || DefaultAIConfig.provider,
+    "android-local": {
+      ...DefaultAIConfig["android-local"],
+      ...setupData.llm?.["android-local"],
+    },
+    "desktop-local": {
+      ...DefaultAIConfig["desktop-local"],
+      ...setupData.llm?.["desktop-local"],
+    },
     chromeAi: {
       ...DefaultAIConfig.chromeAi,
       enableImageSupport: setupData.llm?.chromeAi?.enableImageSupport ?? true,
@@ -1168,6 +1183,7 @@ const configureAIAndFeatureServices = async (aiConfig: AIConfig) => {
   }
 };
 
+let desktopProviderRevision = 0;
 const syncDesktopServerForProviders = async (
   aiConfig: AIConfig,
   ttsConfig: TTSConfig,
@@ -1178,6 +1194,7 @@ const syncDesktopServerForProviders = async (
     return;
   }
 
+  const revision = ++desktopProviderRevision;
   const llmUsesDesktopLocal = aiConfig?.provider === AIProviders.DESKTOP_LOCAL;
   const ttsUsesDesktopLocal =
     ttsConfig?.provider === TTSProviders.DESKTOP_LOCAL;
@@ -1241,7 +1258,8 @@ const syncDesktopServerForProviders = async (
     }
   }
 
-  if (!canStartServer) {
+  // A newer profile can supersede an in-flight backend check.
+  if (revision !== desktopProviderRevision || !canStartServer) {
     return;
   }
 

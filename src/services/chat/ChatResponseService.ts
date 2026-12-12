@@ -102,6 +102,22 @@ interface ChatResponseDependencies {
 }
 
 /** Streaming, reasoning and speech queues belong to the session, outside React views. */
+function publishDraft(
+  chat: ChatService,
+  setMessages: AppStoreState["setChatMessages"],
+) {
+  chat.setResponseState("draft");
+  const last = chat.getLastMessage();
+  if (!last) return;
+  const item = toChatMessageItems([last])[0]!;
+  setMessages((previous) => {
+    if (previous[previous.length - 1]?.id === item.id) {
+      return [...previous.slice(0, -1), item];
+    }
+    return toChatMessageItems(chat.getMessages());
+  });
+}
+
 export async function streamChatResponse({
   chatSession,
   chatService,
@@ -196,7 +212,7 @@ export async function streamChatResponse({
       Logger.log(
         "ChatController",
         "Document interaction complete, message count:",
-        chatService.getMessages().length,
+        chatService.getMessageCount(),
       );
 
       if (pageContext) {
@@ -234,13 +250,10 @@ export async function streamChatResponse({
 
   let thinkingFramePending = false;
   const flushThinkingDelta = () => {
+    if (!thinkingFramePending) return;
     thinkingFramePending = false;
     if (!generation.isCurrent() || abortController.signal.aborted) return;
-    const currentMessages = chatService.getMessages();
-    if (
-      currentMessages.length > 0 &&
-      currentMessages[currentMessages.length - 1]?.role === "assistant"
-    ) {
+    if (chatService.getLastMessage()?.role === "assistant") {
       chatService.updateLastMessage(fullResponse, fullThinking);
     } else {
       chatService.addMessage(
@@ -251,7 +264,7 @@ export async function streamChatResponse({
         fullThinking,
       );
     }
-    setChatMessages(toChatMessageItems(chatService.getMessages()));
+    publishDraft(chatService, setChatMessages);
   };
   const applyThinkingDelta = (thinkingChunk: string) => {
     if (!generation.isCurrent() || abortController.signal.aborted) return;
@@ -440,16 +453,7 @@ export async function streamChatResponse({
         textBuffer += newContent;
         previousDisplayLength = displayResponse.length;
 
-        const currentMessages = chatService.getMessages();
-        Logger.log(
-          "ChatController",
-          "Streaming chunk received, current message count:",
-          currentMessages.length,
-        );
-        if (
-          currentMessages.length > 0 &&
-          currentMessages[currentMessages.length - 1]?.role === "assistant"
-        ) {
+        if (chatService.getLastMessage()?.role === "assistant") {
           Logger.log("ChatController", "Updating existing assistant message");
           chatService.updateLastMessage(fullResponse);
         } else {
@@ -459,7 +463,7 @@ export async function streamChatResponse({
           );
           chatService.addMessage("assistant", fullResponse);
         }
-        setChatMessages(toChatMessageItems(chatService.getMessages()));
+        publishDraft(chatService, setChatMessages);
 
         if (
           !ttsEnabled &&
@@ -502,6 +506,7 @@ export async function streamChatResponse({
       { onReasoning: (chunk: string) => applyThinkingDelta(chunk) },
     );
 
+    flushThinkingDelta();
     if (!generation.isCurrent() || abortController.signal.aborted) {
       ttsService.removeEventListener("audioFinished", handleAudioFinished);
       return { success: false, cancelled: true };
@@ -525,6 +530,7 @@ export async function streamChatResponse({
 
       // Add error message to chat
       chatService.addMessage("assistant", `Error: ${errorMessage}`);
+      chatService.setResponseState("failed");
       setChatMessages(toChatMessageItems(chatService.getMessages()));
 
       // Clean up TTS and event listeners
@@ -541,6 +547,7 @@ export async function streamChatResponse({
       return { success: false, error: errorMessage };
     }
 
+    chatService.setResponseState("complete");
     const usage = readContextUsage(result.contextUsage);
     if (usage) {
       chatService.setLastContextUsage(usage);
@@ -827,13 +834,10 @@ export async function streamVoiceChatResponse({
 
   let thinkingFramePending = false;
   const flushThinkingDelta = () => {
+    if (!thinkingFramePending) return;
     thinkingFramePending = false;
     if (!generation.isCurrent() || abortController.signal.aborted) return;
-    const currentMessages = chatService.getMessages();
-    if (
-      currentMessages.length > 0 &&
-      currentMessages[currentMessages.length - 1]?.role === "assistant"
-    ) {
+    if (chatService.getLastMessage()?.role === "assistant") {
       chatService.updateLastMessage(fullResponse, fullThinking);
     } else {
       chatService.addMessage(
@@ -844,7 +848,7 @@ export async function streamVoiceChatResponse({
         fullThinking,
       );
     }
-    setChatMessages(toChatMessageItems(chatService.getMessages()));
+    publishDraft(chatService, setChatMessages);
   };
   const applyThinkingDelta = (thinkingChunk: string) => {
     if (!generation.isCurrent() || abortController.signal.aborted) return;
@@ -961,16 +965,12 @@ export async function streamVoiceChatResponse({
       textBuffer += newContent;
       previousDisplayLength = displayResponse.length;
 
-      const currentMessages = chatService.getMessages();
-      if (
-        currentMessages.length > 0 &&
-        currentMessages[currentMessages.length - 1]?.role === "assistant"
-      ) {
+      if (chatService.getLastMessage()?.role === "assistant") {
         chatService.updateLastMessage(fullResponse);
       } else {
         chatService.addMessage("assistant", fullResponse);
       }
-      setChatMessages(toChatMessageItems(chatService.getMessages()));
+      publishDraft(chatService, setChatMessages);
 
       if (
         !ttsEnabled &&
@@ -1011,6 +1011,7 @@ export async function streamVoiceChatResponse({
     { onReasoning: (chunk: string) => applyThinkingDelta(chunk) },
   );
 
+  flushThinkingDelta();
   if (!generation.isCurrent()) {
     ttsService.removeEventListener("audioFinished", handleAudioFinished);
     return;
@@ -1030,6 +1031,7 @@ export async function streamVoiceChatResponse({
     Logger.error("ChatController", "Voice AI error:", result.error);
     const voiceErrorMessage = getErrorMessage(result.error);
     chatService.addMessage("assistant", `Error: ${voiceErrorMessage}`);
+    chatService.setResponseState("failed");
     setChatMessages(toChatMessageItems(chatService.getMessages()));
     voiceConversationService.changeState(ConversationStates.LISTENING);
     if (canUseAssistant()) {
@@ -1040,6 +1042,7 @@ export async function streamVoiceChatResponse({
     return;
   }
 
+  chatService.setResponseState("complete");
   const usage = readContextUsage(result.contextUsage);
   if (usage) {
     chatService.setLastContextUsage(usage);
@@ -1123,20 +1126,12 @@ export async function sendVoiceChatMessage(
 
 interface ChatHistoryWriter {
   generateChatId: () => string;
-  saveChat: (input: {
-    chatId: string;
-    chatService: unknown;
-    messages: import("../../stores/createAppStore").ChatMessageItem[];
-    isTemp: boolean;
-    metadata: { sourceUrl: string };
-  }) => Promise<unknown>;
 }
 
 export async function sendChatMessage(
   dependencies: ChatResponseDependencies & {
     appStore: import("../../stores/createAppStore").AppStore;
     historyService: ChatHistoryWriter;
-    sourceUrl: string;
     setAssistantState: (state: string) => Promise<void>;
   },
   message: string,
@@ -1153,7 +1148,6 @@ export async function sendChatMessage(
     setAssistantState,
     appStore,
     historyService,
-    sourceUrl,
     setChatMessages,
     setIsProcessing,
   } = dependencies;
@@ -1170,7 +1164,7 @@ export async function sendChatMessage(
     attachmentInfo.push(`${audios.length} audio(s)`);
   const attachmentStr =
     attachmentInfo.length > 0 ? ` with ${attachmentInfo.join(" and ")}` : "";
-  Logger.log("ChatController", "Message sent:", message, attachmentStr);
+  Logger.log("ChatController", "Message sent", attachmentStr);
 
   // Cancel any ongoing stream (including document interaction)
   if (streamAbortControllerRef.current) {
@@ -1203,6 +1197,7 @@ export async function sendChatMessage(
       "assistant",
       "Error: AI not configured. Please configure in Control Panel.",
     );
+    chatService.setResponseState("failed");
     setChatMessages(toChatMessageItems(chatService.getMessages()));
     setIsProcessing(false);
     return;
@@ -1220,8 +1215,6 @@ export async function sendChatMessage(
     Logger.warn("ChatController", "Assistant not ready, skipping BUSY state");
   }
 
-  await new Promise((resolve) => setTimeout(resolve, 500));
-
   if (!generation.isCurrent()) return;
 
   const result = await streamChatResponse(dependencies);
@@ -1232,33 +1225,10 @@ export async function sendChatMessage(
 
   setIsProcessing(false);
 
-  const messagesToPersist = chatService.getMessages();
-
-  if (!appStore.getState().isTempChat && messagesToPersist.length > 0) {
-    try {
-      void historyService
-        .saveChat({
-          chatId,
-          chatService,
-          messages: toChatMessageItems(messagesToPersist),
-          isTemp: false,
-          metadata: {
-            sourceUrl,
-          },
-        })
-        .then(() =>
-          Logger.log(
-            "ChatController",
-            "Chat auto-saved after AI response:",
-            chatId,
-          ),
-        )
-        .catch((error: unknown) =>
-          Logger.error("ChatController", "Failed to auto-save chat:", error),
-        );
-    } catch (error) {
-      Logger.error("ChatController", "Failed to auto-save chat:", error);
-    }
+  try {
+    await appStore.getState().saveCurrentChat();
+  } catch (error) {
+    Logger.error("ChatController", "Failed to auto-save chat:", error);
   }
 }
 
@@ -1284,7 +1254,6 @@ export async function regenerateChatResponse(
     await setAssistantState("BUSY");
   }
 
-  await new Promise((resolve) => setTimeout(resolve, 500));
   if (!generation.isCurrent()) return;
 
   await streamChatResponse(dependencies);

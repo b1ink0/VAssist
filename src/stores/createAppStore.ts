@@ -3,11 +3,9 @@ import type { SettingsPageId } from "../config/settingsNavigation";
 import { createStore } from "zustand/vanilla";
 import { devtools } from "zustand/middleware";
 import defaultChatService, {
-  type ChatNode,
   type ChatMessageInput,
   type ChatRole,
   type ChatService,
-  type ExportedChatTree,
   type FlatChatMessage,
 } from "../services/chat/ChatService";
 import defaultChatHistoryService from "../services/chat/ChatHistoryService";
@@ -73,26 +71,6 @@ export type PendingDropValue =
   | Array<string | number | boolean | Blob | File | null>;
 export type PendingDropData = Record<string, PendingDropValue>;
 type ChatHistorySelection = { chatId: string };
-
-type HistoryTreePrimitive = string | number | boolean | null | Blob | File;
-type HistoryTreeValue =
-  | HistoryTreePrimitive
-  | HistoryTreePrimitive[]
-  | HistoryTreeNode
-  | HistoryTreeNode[]
-  | { [key: string]: HistoryTreeValue };
-
-type HistoryTreeNode = {
-  branches?: HistoryTreeNode[];
-  images?: Array<string | Blob>;
-  audios?: Array<string | Blob>;
-  [key: string]: HistoryTreeValue;
-};
-
-type HistoryTreeData = {
-  tree?: HistoryTreeNode;
-  [key: string]: HistoryTreeValue;
-};
 
 export interface AppStoreState {
   isAssistantReady: boolean;
@@ -176,6 +154,7 @@ export interface AppStoreState {
   toggleChat: () => void;
   openChat: () => void;
   closeChat: () => void;
+  saveCurrentChat: () => Promise<string | null>;
   clearChat: () => Promise<void>;
   stopGeneration: () => void;
   loadChatFromHistory: (chatData: ChatHistorySelection) => Promise<void>;
@@ -224,50 +203,6 @@ const dispatchWindowEvent = (name: string, detail?: unknown) => {
   window.dispatchEvent(
     new CustomEvent(name, detail === undefined ? undefined : { detail }),
   );
-};
-
-const normalizeHistoryTreeNode = (node: ChatNode): HistoryTreeNode => {
-  const normalized: HistoryTreeNode = {};
-
-  for (const [key, value] of Object.entries(node)) {
-    if (
-      key === "images" ||
-      key === "audios" ||
-      key === "branches" ||
-      value === undefined
-    ) {
-      continue;
-    }
-    normalized[key] = value;
-  }
-
-  if (Array.isArray(node.images)) {
-    const images = node.images.filter(
-      (value): value is string | Blob =>
-        typeof value === "string" || value instanceof Blob,
-    );
-    if (images.length > 0) {
-      normalized.images = images;
-    }
-  }
-
-  if (Array.isArray(node.audios)) {
-    const audios = node.audios.filter(
-      (value): value is string | Blob =>
-        typeof value === "string" || value instanceof Blob,
-    );
-    if (audios.length > 0) {
-      normalized.audios = audios;
-    }
-  }
-
-  if (Array.isArray(node.branches)) {
-    normalized.branches = node.branches.map((branch) =>
-      normalizeHistoryTreeNode(branch),
-    );
-  }
-
-  return normalized;
 };
 
 export const toChatMessageItems = (
@@ -361,32 +296,8 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
     devtools(
       (set, get, store) => {
         const buildHistoryChatServiceAdapter = () => ({
-          exportTree: () => {
-            const exportedTree: ExportedChatTree = chatService.exportTree();
-            const rawTree = exportedTree.tree;
-            const normalizedTree =
-              rawTree && typeof rawTree === "object"
-                ? normalizeHistoryTreeNode(rawTree)
-                : undefined;
-
-            return {
-              ...exportedTree,
-              ...(normalizedTree ? { tree: normalizedTree } : {}),
-            } as HistoryTreeData;
-          },
-          getMessages: () =>
-            chatService.getMessages().map((message) => ({
-              role: message.role,
-              content: message.content,
-              images: message.images.filter(
-                (value): value is string | Blob =>
-                  typeof value === "string" || value instanceof Blob,
-              ),
-              audios: message.audios.filter(
-                (value): value is string | Blob =>
-                  typeof value === "string" || value instanceof Blob,
-              ),
-            })),
+          exportTree: () => chatService.exportTree(),
+          getMessages: () => chatService.getMessages(),
         });
 
         const persistCurrentChatState = async (
@@ -409,6 +320,11 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
             chatId = historyService.generateChatId();
             store.setState({ currentChatId: chatId });
             Logger.log("AppStore", "New chat created for auto-save:", chatId);
+          }
+
+          if (chatAutoSaveTimeout) {
+            clearTimeout(chatAutoSaveTimeout);
+            chatAutoSaveTimeout = null;
           }
 
           await historyService.saveChat({
@@ -739,6 +655,16 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
             });
             TTSServiceProxy.stopPlayback();
             dispatchWindowEvent("abortTTSGeneration");
+          },
+          saveCurrentChat: async () => {
+            const state = get();
+            try {
+              return await persistCurrentChatState(state, "response");
+            } catch (error) {
+              if (get().chatMessages === state.chatMessages)
+                scheduleChatAutoSave();
+              throw error;
+            }
           },
           clearChat: async () => {
             getChatSession(store).cancel();

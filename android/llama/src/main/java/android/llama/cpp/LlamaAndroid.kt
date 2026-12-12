@@ -3,7 +3,10 @@ package android.llama.cpp
 import android.util.Log
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -52,6 +55,8 @@ class LlamaAndroid private constructor() {
         }
     }.asCoroutineDispatcher()
 
+    private val batchCapacity = 512
+    private var loadedWindow = 0
     private var maxTokens: Int = 2048
 
     // Last requested compute unit ("cpu" | "gpu" | "npu" | "auto") and the
@@ -89,20 +94,18 @@ class LlamaAndroid private constructor() {
     private external fun free_sampler(sampler: Long)
     private external fun kv_cache_clear(context: Long)
     private external fun system_info(): String
-    private external fun completion_init(context: Long, batch: Long, text: String, nLen: Int): Int
-    private external fun completion_init_with_images(
+    private external fun prefill(context: Long, batch: Long, text: String, batchCapacity: Int): Int
+    private external fun prefill_with_images(
         context: Long, 
         batch: Long, 
         imageBytesArray: Array<ByteArray>?,
-        text: String, 
-        nLen: Int
-    ): Int
-    private external fun completion_loop(
+        text: String
+    ): Long
+    private external fun decodeNext(
         context: Long,
         batch: Long,
         sampler: Long,
-        nLen: Int,
-        ncur: IntVar
+        position: Int
     ): String?
     private external fun get_model_desc(model: Long): String
     private external fun get_model_size(model: Long): Long
@@ -168,8 +171,8 @@ class LlamaAndroid private constructor() {
                         throw IllegalStateException("new_context() failed")
                     }
 
-                    // Batch size should match context size to handle full prompts
-                    val batch = new_batch(contextSize, 0, 1)
+                    loadedWindow = if (contextSize > 0) contextSize else 2048
+                    val batch = new_batch(batchCapacity, 0, 1)
                     if (batch == 0L) {
                         free_context(context)
                         free_model(model)
@@ -328,47 +331,39 @@ class LlamaAndroid private constructor() {
             is State.Loaded -> {
                 kv_cache_clear(state.context)
                 
-                // Initialize completion with images if provided
-                val ncur = if (!images.isNullOrEmpty() && is_multimodal_enabled()) {
-                    Log.i(tag, "Initializing completion with ${images.size} images")
-                    IntVar(completion_init_with_images(
-                        state.context, 
-                        state.batch, 
-                        images.toTypedArray(),
-                        prompt, 
-                        maxNewTokens
-                    ))
+                val promptTokens: Int
+                var position: Int
+                if (!images.isNullOrEmpty()) {
+                    check(is_multimodal_enabled()) { "This model has no vision projector. Select a vision model or remove the image." }
+                    val usage = prefill_with_images(state.context, state.batch, images.toTypedArray(), prompt)
+                    promptTokens = (usage ushr 32).toInt()
+                    position = usage.toInt()
                 } else {
-                    if (!images.isNullOrEmpty()) {
-                        Log.w(tag, "Images provided but multimodal not enabled - ignoring images")
-                    }
                     val safePrompt = prompt.replace("<__image__>", "[image]")
-                    IntVar(completion_init(state.context, state.batch, safePrompt, maxNewTokens))
+                    promptTokens = prefill(state.context, state.batch, safePrompt, batchCapacity)
+                    position = promptTokens
                 }
-                
-                val promptTokens = ncur.value
-                while (ncur.value <= maxNewTokens) {
-                    val token = completion_loop(
-                        state.context,
-                        state.batch,
-                        state.sampler,
-                        maxNewTokens,
-                        ncur
-                    )
-                    
-                    if (token == null) {
-                        break
-                    }
-                    
-                    if (token.isNotEmpty()) {
-                        emit(token)
-                    }
+                check(promptTokens > 0) { "Prompt evaluation failed. Check attachments and retry with a shorter prompt." }
+                val limit = minOf(maxNewTokens, loadedWindow - promptTokens)
+                require(limit > 0) { "No space left for a reply. Shorten the chat or increase context size." }
+                var generated = 0
+                while (generated < limit) {
+                    currentCoroutineContext().ensureActive()
+                    val token = decodeNext(state.context, state.batch, state.sampler, position) ?: break
+                    position++
+                    generated++
+                    if (token.isNotEmpty()) emit(token)
                 }
-                onUsage?.invoke(promptTokens, ncur.value - promptTokens)
+                onUsage?.invoke(promptTokens, generated)
             }
             else -> throw IllegalStateException("No model loaded")
         }
-    }.flowOn(runLoop)
+    }.flowOn(runLoop).catch { error ->
+        if (error is UnsatisfiedLinkError) {
+            throw IllegalStateException("Incompatible llama.cpp bridge. Rebuild the Android JNI library with this app version.", error)
+        }
+        throw error
+    }
 
     /**
      * Generate complete response (non-streaming)
@@ -444,13 +439,11 @@ class LlamaAndroid private constructor() {
 
     /**
      * Abort the current generation immediately.
-     * This sets a native flag that causes completion_loop to return null on the next call,
+     * This sets a native flag that causes decodeNext to return null on the next call,
      * stopping generation without waiting for an EOG token.
      */
     suspend fun stopGeneration() {
-        withContext(runLoop) {
-            abort_generation()
-        }
+        abort_generation()
     }
 
     /**
@@ -475,19 +468,6 @@ class LlamaAndroid private constructor() {
         val sizeMB: Double get() = sizeBytes / (1024.0 * 1024.0)
         val sizeGB: Double get() = sizeBytes / (1024.0 * 1024.0 * 1024.0)
         val paramsB: Double get() = nParams / 1_000_000_000.0
-    }
-
-    // Internal helper class for tracking token position
-    private class IntVar(value: Int) {
-        @Volatile
-        var value: Int = value
-            private set
-
-        fun inc() {
-            synchronized(this) {
-                value += 1
-            }
-        }
     }
 
     // State machine for model lifecycle
