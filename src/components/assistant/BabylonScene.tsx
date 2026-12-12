@@ -13,12 +13,15 @@ import {
 import { createPortal } from "react-dom";
 import {
   Engine,
+  WebGPUEngine,
   Scene,
   ArcRotateCamera,
   HemisphericLight,
   MeshBuilder,
   Vector3,
 } from "@babylonjs/core";
+import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
+import { WebXRSessionManager } from "@babylonjs/core/XR/webXRSessionManager";
 import { getSceneConfigAsync } from "../../config/sceneConfig";
 import DragDropService from "../../services/media/DragDropService";
 import { useEmbedHost } from "../../embed/EmbedHostContext";
@@ -59,7 +62,7 @@ import type { ElectronAPI } from "../../types/electron";
 
 type SceneBuilder = (
   canvas: HTMLCanvasElement,
-  engine: Engine,
+  engine: AbstractEngine,
   config: SceneBuildConfig,
 ) => Promise<Scene>;
 
@@ -167,7 +170,9 @@ const BabylonScene = ({
   const { embedConfig } = useEmbedHost();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const canvasElementRef = useRef<HTMLCanvasElement | null>(null);
-  const engineRef = useRef<Engine | null>(null);
+  const engineRef = useRef<AbstractEngine | null>(null);
+  const [canvasGeneration, setCanvasGeneration] = useState(0);
+  const forceWebGLRef = useRef(false);
   const sceneRef = useRef<Scene | null>(null);
   const [isReady, setIsReady] = useState(false);
   const [loadingProgress, setLoadingProgress] = useState(0);
@@ -484,13 +489,96 @@ const BabylonScene = ({
         `Device pixel ratio: ${rawDPR}, effective: ${effectiveDPR}, isAndroid: ${isAndroid}`,
       );
 
-      const engine = new Engine(canvas, true, {
-        preserveDrawingBuffer: true,
-        stencil: true,
-        alpha: true,
-        adaptToDeviceRatio: true, // Enable high-DPI rendering
-        powerPreference: isAndroid ? "high-performance" : "default",
-      });
+      const isXrScene = sceneConfigRef.current?.presentation === "xr";
+      let useWebGPU =
+        !forceWebGLRef.current &&
+        typeof navigator !== "undefined" &&
+        "gpu" in navigator &&
+        !!navigator.gpu &&
+        (!isXrScene || WebXRSessionManager.IsWebGPUXRSupported);
+      let featureLevel: string | undefined;
+      if (useWebGPU) {
+        const gpu = (
+          navigator as Navigator & {
+            gpu: {
+              requestAdapter: (options: {
+                powerPreference: "high-performance";
+                xrCompatible: boolean;
+                featureLevel?: string;
+              }) => Promise<unknown>;
+            };
+          }
+        ).gpu;
+        const options = {
+          powerPreference: "high-performance" as const,
+          xrCompatible: isXrScene,
+        };
+        try {
+          if (!(await gpu.requestAdapter(options))) {
+            featureLevel = "compatibility";
+            useWebGPU = !!(await gpu.requestAdapter({
+              ...options,
+              featureLevel,
+            }));
+          }
+        } catch {
+          useWebGPU = false;
+        }
+      }
+      if (cancelled) {
+        delete canvas.dataset.babylonInitialized;
+        return null;
+      }
+      const fallbackToWebGL = (error: unknown) => {
+        if (forceWebGLRef.current || cancelled) return;
+        Logger.warn(
+          "BabylonScene",
+          "WebGPU failed; retrying with WebGL",
+          error,
+        );
+        forceWebGLRef.current = true;
+        setIsReady(false);
+        setCanvasGeneration((generation) => generation + 1);
+      };
+      let engine: AbstractEngine;
+      if (useWebGPU) {
+        let gpuEngine: WebGPUEngine | undefined;
+        try {
+          gpuEngine = new WebGPUEngine(canvas, {
+            antialias: true,
+            premultipliedAlpha: true,
+            adaptToDeviceRatio: true,
+            powerPreference: "high-performance",
+            xrCompatible: isXrScene,
+            ...(featureLevel ? { featureLevel } : {}),
+          });
+          await gpuEngine.initAsync();
+          engine = gpuEngine;
+          Logger.log("BabylonScene", "Using experimental WebGPU renderer");
+        } catch (error) {
+          try {
+            gpuEngine?.dispose();
+          } catch {
+            // The engine may have failed before its resources were initialized.
+          }
+          fallbackToWebGL(error);
+          return null;
+        }
+      } else {
+        engine = new Engine(canvas, true, {
+          preserveDrawingBuffer: true,
+          stencil: true,
+          alpha: true,
+          adaptToDeviceRatio: true, // Enable high-DPI rendering
+          powerPreference: isAndroid ? "high-performance" : "default",
+        });
+        Logger.log("BabylonScene", "Using WebGL renderer");
+      }
+      if (cancelled) {
+        engine.dispose();
+        delete canvas.dataset.babylonInitialized;
+        return null;
+      }
 
       // Set hardware scaling level to control resolution (lower = higher quality)
       // 1 / effectiveDPR ensures we render at the device's native resolution (capped)
@@ -507,6 +595,18 @@ const BabylonScene = ({
       }
 
       engineRef.current = engine;
+      if (useWebGPU) {
+        engine.onEffectErrorObservable.add(({ errors }) =>
+          fallbackToWebGL(errors),
+        );
+        engine.onContextLostObservable.add(() =>
+          fallbackToWebGL("GPU device lost"),
+        );
+      }
+      const handleXrGpuFailure = () => {
+        if (useWebGPU && isXrScene)
+          fallbackToWebGL("WebGPU XR initialization failed");
+      };
 
       let scene: Scene;
 
@@ -543,6 +643,17 @@ const BabylonScene = ({
         try {
           scene = await sceneBuilder(canvas, engine, finalConfig);
         } catch (error: unknown) {
+          if (cancelled) {
+            engine.dispose();
+            delete canvas.dataset.babylonInitialized;
+            return null;
+          }
+          if (useWebGPU && !cancelled) {
+            engine.dispose();
+            engineRef.current = null;
+            fallbackToWebGL(error);
+            return null;
+          }
           Logger.error(
             "BabylonScene",
             "Scene initialization failed, switching to chat-only mode:",
@@ -612,14 +723,22 @@ const BabylonScene = ({
       }
 
       sceneRef.current = scene;
+      window.addEventListener("vassist-webgpu-xr-failed", handleXrGpuFailure);
 
       Logger.log("BabylonScene", "Initialization complete, scene mounted");
 
       onSceneReadyRef.current?.(scene);
 
-      engine.runRenderLoop(() => {
-        scene.render();
-      });
+      const renderScene = () => {
+        try {
+          scene.render();
+        } catch (error) {
+          if (!useWebGPU) throw error;
+          engine.stopRenderLoop();
+          fallbackToWebGL(error);
+        }
+      };
+      engine.runRenderLoop(renderScene);
 
       setTimeout(() => {
         setIsReady(true);
@@ -652,9 +771,7 @@ const BabylonScene = ({
         Logger.log("BabylonScene", `Wallpaper visibility changed: ${visible}`);
 
         if (visible) {
-          engine.runRenderLoop(() => {
-            scene.render();
-          });
+          engine.runRenderLoop(renderScene);
           if (scene?.metadata?.animationManager) {
             scene.metadata.animationManager.resume?.();
           }
@@ -683,6 +800,10 @@ const BabylonScene = ({
         }
 
         window.removeEventListener("resize", handleResize);
+        window.removeEventListener(
+          "vassist-webgpu-xr-failed",
+          handleXrGpuFailure,
+        );
         previewResizeObserver?.disconnect();
 
         // Remove wallpaper visibility listener
@@ -776,6 +897,7 @@ const BabylonScene = ({
     };
   }, [
     activePositionManagerRef,
+    canvasGeneration,
     fpsLimit,
     isPreview,
     sceneBuilder,
@@ -888,6 +1010,7 @@ const BabylonScene = ({
   const canvasContent = (
     <>
       <canvas
+        key={canvasGeneration}
         id={isPreview ? undefined : "vassist-babylon-canvas"}
         ref={canvasRef}
         style={

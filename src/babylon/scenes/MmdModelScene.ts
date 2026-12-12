@@ -8,7 +8,7 @@ import "babylon-mmd/esm/Runtime/Animation/mmdRuntimeCameraAnimation";
 import "babylon-mmd/esm/Runtime/Animation/mmdRuntimeModelAnimation";
 
 import { Camera } from "@babylonjs/core/Cameras/camera";
-import type { Engine } from "@babylonjs/core/Engines/engine";
+import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
 import { ColorCurves } from "@babylonjs/core/Materials/colorCurves";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
@@ -191,7 +191,7 @@ const toMeshPartStates = (value: unknown): MeshPartState[] => {
  */
 export const buildMmdModelScene = async (
   canvas: HTMLCanvasElement,
-  engine: Engine,
+  engine: AbstractEngine,
   config: SceneBuildConfig,
 ): Promise<SceneWithMetadata> => {
   const finalConfig: SceneBuildConfig = config;
@@ -350,13 +350,19 @@ export const buildMmdModelScene = async (
 
   const applyPan = (deltaX: number, deltaY: number): void => {
     if (isARActive()) return;
-    if (mmdCamera.position) {
-      const panSpeed =
-        Math.abs(mmdCamera.distance) * CAMERA_PAN_SPEED_MULTIPLIER;
-      mmdCamera.position.x -= deltaX * panSpeed;
-      mmdCamera.position.y += deltaY * panSpeed;
+    if (mmdCamera.mode === Camera.ORTHOGRAPHIC_CAMERA) {
+      const positionManager = scene.metadata?.positionManager;
+      if (!positionManager) return;
+      positionManager.positionX += deltaX;
+      positionManager.positionY += deltaY;
+      positionManager.updateCameraFrustum();
       saveCameraState();
+      return;
     }
+    const panSpeed = Math.abs(mmdCamera.distance) * CAMERA_PAN_SPEED_MULTIPLIER;
+    mmdCamera.target.x -= deltaX * panSpeed;
+    mmdCamera.target.y += deltaY * panSpeed;
+    saveCameraState();
   };
 
   const applyRotation = (deltaX: number, deltaY: number): void => {
@@ -379,7 +385,7 @@ export const buildMmdModelScene = async (
       const state = {
         distance: mmdCamera.distance,
         rotation: { x: mmdCamera.rotation.x, y: mmdCamera.rotation.y },
-        position: { x: mmdCamera.position.x, y: mmdCamera.position.y },
+        position: { x: mmdCamera.target.x, y: mmdCamera.target.y },
       };
       Logger.log("MmdModelScene", "Saving 3D camera state:", state);
       finalConfig.updateUIConfig("camera.saved3D", state);
@@ -417,9 +423,9 @@ export const buildMmdModelScene = async (
           mmdCamera.rotation.x = saved.rotation.x ?? 0;
           mmdCamera.rotation.y = saved.rotation.y ?? 0;
         }
-        if (saved.position && mmdCamera.position) {
-          mmdCamera.position.x = saved.position.x ?? 0;
-          mmdCamera.position.y = saved.position.y ?? 0;
+        if (saved.position) {
+          mmdCamera.target.x = saved.position.x ?? 0;
+          mmdCamera.target.y = saved.position.y ?? 0;
         }
         Logger.log("MmdModelScene", "Loaded saved 3D camera state");
       }
@@ -455,10 +461,8 @@ export const buildMmdModelScene = async (
       mmdCamera.distance = CAMERA_3D_DISTANCE;
       mmdCamera.rotation.x = 0;
       mmdCamera.rotation.y = 0;
-      if (mmdCamera.position) {
-        mmdCamera.position.x = 0;
-        mmdCamera.position.y = 10;
-      }
+      mmdCamera.target.x = 0;
+      mmdCamera.target.y = 10;
       Logger.log("MmdModelScene", "Reset 3D camera to defaults");
     } else {
       if (positionManager) {
@@ -483,7 +487,13 @@ export const buildMmdModelScene = async (
     }
   };
 
+  let cameraControlsAttached = false;
+  let previousTouchAction = "";
   const attachCameraControls = (): void => {
+    if (cameraControlsAttached) return;
+    cameraControlsAttached = true;
+    previousTouchAction = canvas.style.touchAction;
+    canvas.style.touchAction = "none";
     if (canvas.style.pointerEvents === "none") {
       canvas.style.pointerEvents = "auto";
       Logger.log(
@@ -494,20 +504,28 @@ export const buildMmdModelScene = async (
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerup", onPointerUp);
+    canvas.addEventListener("pointercancel", onPointerUp);
     canvas.addEventListener("touchstart", onPointerDown, { passive: false });
     canvas.addEventListener("touchmove", onPointerMove, { passive: false });
     canvas.addEventListener("touchend", onPointerUp);
+    canvas.addEventListener("touchcancel", onPointerUp);
     canvas.addEventListener("wheel", onWheel, { passive: false });
   };
 
   const detachCameraControls = (): void => {
+    if (!cameraControlsAttached) return;
+    cameraControlsAttached = false;
+    canvas.style.touchAction = previousTouchAction;
     canvas.removeEventListener("pointerdown", onPointerDown);
     canvas.removeEventListener("pointermove", onPointerMove);
     canvas.removeEventListener("pointerup", onPointerUp);
+    canvas.removeEventListener("pointercancel", onPointerUp);
     canvas.removeEventListener("touchstart", onPointerDown);
     canvas.removeEventListener("touchmove", onPointerMove);
     canvas.removeEventListener("touchend", onPointerUp);
+    canvas.removeEventListener("touchcancel", onPointerUp);
     canvas.removeEventListener("wheel", onWheel);
+    onPointerUp();
   };
 
   const setCameraMode = (mode: CameraMode): void => {
@@ -638,7 +656,7 @@ export const buildMmdModelScene = async (
         (currentPinchDistance - initialPinchDistance) *
         CAMERA_PINCH_SENSITIVITY;
 
-      applyZoom(delta);
+      if (delta !== 0) applyZoom(delta);
 
       // Pan based on center movement
       const center = getTouchCenter(touchA, touchB);
@@ -2206,6 +2224,7 @@ export const buildMmdModelScene = async (
   // Cleanup on scene dispose
   scene.onDisposeObservable.add(() => {
     Logger.log("MmdModelScene", "Scene disposing, cleaning up managers");
+    detachCameraControls();
 
     try {
       mmdRuntime.dispose(scene);

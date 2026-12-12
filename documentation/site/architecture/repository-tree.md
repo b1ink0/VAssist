@@ -4,30 +4,30 @@ VAssist repository tree and file metrics.
 
 ## Totals
 
-- Directories: 211
-- Files: 836
-- Text files counted for metrics: 692
-- Total text lines: 208073
-- Code files counted for metrics: 551
-- Total code lines: 182426
+- Directories: 218
+- Files: 848
+- Text files counted for metrics: 704
+- Total text lines: 210693
+- Code files counted for metrics: 562
+- Total code lines: 184975
 
 ## Line Counts by File Type
 
 | File Type    | Extensions              | Files | Lines |
 | ------------ | ----------------------- | ----: | ----: |
 | Batch Script | .bat                    |     1 |    94 |
-| C and C++    | .c, .cc, .cpp, .h, .hpp |     8 |  2773 |
-| CSS          | .css, .scss, .less      |     8 |  3865 |
+| C and C++    | .c, .cc, .cpp, .h, .hpp |     8 |  2764 |
+| CSS          | .css, .scss, .less      |     8 |  3894 |
 | HTML         | .html                   |     5 |   191 |
 | Java         | .java                   |     4 |   215 |
-| JavaScript   | .js, .mjs, .cjs         |     2 |    88 |
-| Kotlin       | .kt                     |    25 | 12597 |
+| JavaScript   | .js, .mjs, .cjs         |     2 |    89 |
+| Kotlin       | .kt                     |    29 | 12830 |
 | Shell Script | (no extension)          |     5 |   654 |
-| TSX          | .tsx                    |   162 | 64656 |
-| TypeScript   | .ts, .mts, .cts         |   331 | 97293 |
+| TSX          | .tsx                    |   162 | 65585 |
+| TypeScript   | .ts, .mts, .cts         |   338 | 98659 |
 | Gradle       | .gradle                 |     7 |   580 |
 | JSON         | .json                   |    19 |   651 |
-| Markdown     | .md                     |    42 |  7333 |
+| Markdown     | .md                     |    43 |  7404 |
 | Other Text   | mixed                   |    41 | 12003 |
 | Plain Text   | (no extension)          |    14 |  4271 |
 | Properties   | .properties             |     2 |    29 |
@@ -37,17 +37,17 @@ VAssist repository tree and file metrics.
 ## Top-Level Summary
 
 - .husky/: 1 directories, 1 files
-- android/: 64 directories, 97 files
+- android/: 69 directories, 101 files
 - android-src/: 1 directories, 3 files
 - documentation/: 16 directories, 67 files
-- electron/: 22 directories, 82 files
+- electron/: 22 directories, 84 files
 - embed/: 1 directories, 1 files
 - extension/: 6 directories, 19 files
 - licenses/: 1 directories, 1 files
 - packages/: 5 directories, 16 files
 - public/: 14 directories, 74 files
-- src/: 67 directories, 372 files
-- tests/: 9 directories, 57 files
+- src/: 67 directories, 374 files
+- tests/: 11 directories, 60 files
 - tools/: 4 directories, 14 files
 - .gitignore: file
 - .prettierignore: file
@@ -62,6 +62,7 @@ VAssist repository tree and file metrics.
 - eslint.config.ts: file
 - index.html: file
 - LICENSE: file
+- MACOS_TOOLBAR_HANDOFF.md: file
 - package.json: file
 - playwright.config.ts: file
 - PRD_CONTEXT_AND_SETTINGS_UX.md: file
@@ -111,12 +112,14 @@ vassist/
 │   │   │   │   │               ├── ai/
 │   │   │   │   │               │   ├── AudioConverter.kt
 │   │   │   │   │               │   ├── ComputeBackendManager.kt
+│   │   │   │   │               │   ├── JsonRequestBody.kt
 │   │   │   │   │               │   ├── LiteRtLmService.kt
 │   │   │   │   │               │   ├── LlamaService.kt
 │   │   │   │   │               │   ├── LLMModelManager.kt
 │   │   │   │   │               │   ├── LLMUsage.kt
 │   │   │   │   │               │   ├── LocalAIBridge.kt
 │   │   │   │   │               │   ├── LocalAIServer.kt
+│   │   │   │   │               │   ├── ModelSafety.kt
 │   │   │   │   │               │   ├── STTTTSModelManager.kt
 │   │   │   │   │               │   ├── TtsModelManager.kt
 │   │   │   │   │               │   ├── VitsService.kt
@@ -196,11 +199,18 @@ vassist/
 │   │   │   │   ├── AndroidManifest.xml
 │   │   │   │   └── ic_launcher-playstore.png
 │   │   │   └── test/
-│   │   │       └── java/
+│   │   │       ├── java/
+│   │   │       │   └── com/
+│   │   │       │       └── getcapacitor/
+│   │   │       │           └── myapp/
+│   │   │       │               └── ExampleUnitTest.java
+│   │   │       └── kotlin/
 │   │   │           └── com/
-│   │   │               └── getcapacitor/
-│   │   │                   └── myapp/
-│   │   │                       └── ExampleUnitTest.java
+│   │   │               └── vassist/
+│   │   │                   └── app/
+│   │   │                       └── ai/
+│   │   │                           ├── JsonRequestBodyTest.kt
+│   │   │                           └── ModelSafetyTest.kt
 │   │   ├── tools/
 │   │   │   └── litert-patcher/
 │   │   │       ├── asm-tree.jar
@@ -381,6 +391,7 @@ vassist/
 │   │   │   ├── llamaServerManager.ts
 │   │   │   ├── llmBackendManager.ts
 │   │   │   ├── localServerManager.ts
+│   │   │   ├── modelSafety.ts
 │   │   │   ├── pythonServerManager.ts
 │   │   │   └── whisperCppManager.ts
 │   │   ├── system/
@@ -431,6 +442,7 @@ vassist/
 │   │   │   ├── server.py
 │   │   │   ├── setup-runner.ts
 │   │   │   └── setup.py
+│   │   ├── chatBudget.ts
 │   │   └── http-server.ts
 │   ├── toolbar/
 │   │   ├── desktopToolbarManager.ts
@@ -832,6 +844,7 @@ vassist/
 │   │   ├── animationConfig.ts
 │   │   ├── backgroundCatalog.ts
 │   │   ├── llmParameters.ts
+│   │   ├── modelSafety.ts
 │   │   ├── promptConfig.ts
 │   │   ├── sceneConfig.ts
 │   │   ├── serviceEndpoints.ts
@@ -884,6 +897,7 @@ vassist/
 │   │   │   ├── ChromeAIValidator.ts
 │   │   │   ├── DecisionClient.ts
 │   │   │   ├── LanguageDetectorService.ts
+│   │   │   ├── localContext.ts
 │   │   │   ├── LocalLlmClientFactory.ts
 │   │   │   ├── OllamaClient.ts
 │   │   │   ├── RewriterService.ts
@@ -1081,6 +1095,11 @@ vassist/
 │   │   └── testApi.ts
 │   ├── hosts/
 │   │   └── extension-host.html
+│   ├── integration/
+│   │   ├── chat-reliability.test.ts
+│   │   └── runtime-ownership.test.ts
+│   ├── unit/
+│   │   └── model-safety.test.ts
 │   ├── extensionTestHost.ts
 │   └── llm-parameters-check.ts
 ├── tools/
@@ -1114,6 +1133,7 @@ vassist/
 ├── eslint.config.ts
 ├── index.html
 ├── LICENSE
+├── MACOS_TOOLBAR_HANDOFF.md
 ├── package.json
 ├── playwright.config.ts
 ├── PRD_CONTEXT_AND_SETTINGS_UX.md

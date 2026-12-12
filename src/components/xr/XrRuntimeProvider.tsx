@@ -92,11 +92,19 @@ export function XrRuntimeProvider({
         );
       const units = scene.metadata?.xrWorldUnitsPerMeter;
       if (!units) throw new Error("The avatar's XR scale is unavailable.");
-      const next = await XrSessionController.create(scene, {
-        worldUnitsPerMeter: units,
-        floorMeshes: scene.metadata?.xrFloorMeshes ?? [],
-        handTracking,
-      });
+      let next: XrSessionController;
+      try {
+        next = await XrSessionController.create(scene, {
+          worldUnitsPerMeter: units,
+          floorMeshes: scene.metadata?.xrFloorMeshes ?? [],
+          handTracking,
+        });
+      } catch (reason) {
+        if (!cancelled && scene.getEngine().isWebGPU) {
+          window.dispatchEvent(new Event("vassist-webgpu-xr-failed"));
+        }
+        throw reason;
+      }
       instance = next;
       if (cancelled || scene.isDisposed) {
         next.dispose();

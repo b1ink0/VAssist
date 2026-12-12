@@ -4,6 +4,7 @@ import { WebXRState } from "@babylonjs/core/XR/webXRTypes";
 import type { SceneWithMetadata } from "../types";
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { WebXRControllerMovement } from "@babylonjs/core/XR/features/WebXRControllerMovement";
+import { WebXRLayers } from "@babylonjs/core/XR/features/WebXRLayers";
 
 /** Owns the browser XR lifecycle, independently of the desktop session bridge. */
 export class XrSessionController {
@@ -126,6 +127,12 @@ export class XrSessionController {
     }
     experience.baseExperience.sessionManager.worldScalingFactor =
       options.worldUnitsPerMeter;
+    if (scene.getEngine().isWebGPU) {
+      experience.baseExperience.featuresManager.enableFeature(
+        WebXRLayers.Name,
+        "latest",
+      );
+    }
     const movement = experience.baseExperience.featuresManager.enableFeature(
       WebXRControllerMovement.Name,
       "stable",
@@ -172,11 +179,18 @@ export class XrSessionController {
         new Error("An XR transition is already in progress."),
       );
     }
-    return this.experience.baseExperience.enterXRAsync(
-      "immersive-vr",
-      "local-floor",
-      this.experience.renderTarget,
-    );
+    return this.experience.baseExperience
+      .enterXRAsync("immersive-vr", "local-floor", this.experience.renderTarget)
+      .catch((error: unknown) => {
+        if (
+          this.scene.getEngine().isWebGPU &&
+          !this.disposed &&
+          !(error instanceof DOMException && error.name === "NotAllowedError")
+        ) {
+          window.dispatchEvent(new Event("vassist-webgpu-xr-failed"));
+        }
+        throw error;
+      });
   }
 
   exit(): Promise<void> {
