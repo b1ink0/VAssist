@@ -2,6 +2,8 @@
  * Dexie-backed storage adapter.
  */
 
+import { split, digestWrite } from "../chat/Snapshot";
+import { ChatConflict } from "../chat/Conflict";
 import { db } from "../DatabaseSchema";
 import type {
   StorageAdapterLike,
@@ -82,28 +84,49 @@ export class DexieStorageAdapter implements StorageAdapterLike {
       };
     }
 
+    if (table === "chat" && metadata.expectedWriteId !== undefined) {
+      const chats = db.table("chat");
+      const operation = (record.metadata as StorageRecord | undefined)?.writeId;
+      if (typeof operation !== "string" || !operation)
+        throw Error("Missing chat operation ID");
+      const receipts = db.table("chatReceipts");
+      // Hash the submitted snapshot before opening the transaction. The adapter's
+      // wall clock and the current head must not change the identity of a retry.
+      const { payload, nodes } = split(value as StorageRecord);
+      const digest = await digestWrite([
+        metadata.expectedWriteId,
+        payload,
+        [...nodes],
+      ]);
+      await db.transaction("rw", chats, receipts, async () => {
+        const priorReceipt = await receipts
+          .where("[chatId+operation]")
+          .equals([key, operation])
+          .first();
+        if (priorReceipt) {
+          if (priorReceipt.digest !== digest) throw new ChatConflict();
+          return;
+        }
+        const prior = await chats.get(key);
+        if ((prior?.metadata?.writeId ?? null) !== metadata.expectedWriteId)
+          throw new ChatConflict();
+        await chats.put(record);
+        await receipts.add({ chatId: key, operation, digest });
+      });
+      return true;
+    }
     await db.table(table).put(record);
     return true;
   }
 
   async remove(table: StorageTableName, key: string): Promise<boolean> {
+    if (table === "chat") return this.removeChats(key);
     await db.table(table).delete(key);
     return true;
   }
 
   async exists(table: StorageTableName, key: string): Promise<boolean> {
-    if (table === "chat") {
-      const record = await db.table(table).where("chatId").equals(key).first();
-      return !!record;
-    }
-
-    if (table === "files") {
-      const record = await db.table(table).where("fileId").equals(key).first();
-      return !!record;
-    }
-
-    const record = await db.table(table).where("key").equals(key).first();
-    return !!record;
+    return (await db.table(table).where(":id").equals(key).count()) > 0;
   }
 
   async getMultiple<T = unknown>(
@@ -139,7 +162,23 @@ export class DexieStorageAdapter implements StorageAdapterLike {
     return true;
   }
 
+  private async removeChats(key?: string) {
+    const chats = db.table("chat");
+    const receipts = db.table("chatReceipts");
+    await db.transaction("rw", chats, receipts, async () => {
+      if (key === undefined) {
+        await chats.clear();
+        await receipts.clear();
+      } else {
+        await chats.delete(key);
+        await receipts.where("chatId").equals(key).delete();
+      }
+    });
+    return true;
+  }
+
   async clear(table: StorageTableName): Promise<boolean> {
+    if (table === "chat") return this.removeChats();
     await db.table(table).clear();
     return true;
   }
@@ -155,7 +194,12 @@ export class DexieStorageAdapter implements StorageAdapterLike {
       return record ? [record] : [];
     }
 
-    const allRecords = (await query.toArray()) as StorageRecord[];
+    const source =
+      (table === "files" || table === "data") &&
+      typeof filter.category === "string"
+        ? query.where("category").equals(filter.category)
+        : query;
+    const allRecords = (await source.toArray()) as StorageRecord[];
     return allRecords.filter((record) => {
       return Object.entries(filter).every(([key, value]) => {
         return record[key] === value;

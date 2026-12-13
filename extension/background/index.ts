@@ -6,6 +6,11 @@
 
 /* global chrome */
 
+import {
+  deserializeBlobFields,
+  serializeBlobFields,
+  serializeBlobFieldMap,
+} from "../shared/storageBlobs";
 import { backgroundBridge } from "./BackgroundBridge";
 import { tabManager } from "./TabManager";
 import { offscreenManager } from "./OffscreenManager";
@@ -31,16 +36,6 @@ import {
 
 type MessageValue = string | number | boolean | null | undefined | object;
 type MessageData = Record<string, MessageValue>;
-type FileRecord = Record<string, MessageValue> & {
-  data?: Blob | number[];
-  motionData?: Blob | number[];
-  poseData?: Blob | number[];
-  modelData?: Blob | number[];
-  _blobType?: string;
-  _motionBlobType?: string;
-  _poseBlobType?: string;
-  _modelBlobType?: string;
-};
 
 const asMessageData = (value: MessageValue): MessageData => {
   if (value && typeof value === "object" && !Array.isArray(value)) {
@@ -55,14 +50,6 @@ const asString = (value: MessageValue, fallback = ""): string => {
 
 const asNumber = (value: MessageValue, fallback = 0): number => {
   return typeof value === "number" ? value : fallback;
-};
-
-const asNumberArray = (value: MessageValue): number[] => {
-  if (!Array.isArray(value)) {
-    return [];
-  }
-
-  return value.filter((item): item is number => typeof item === "number");
 };
 
 const isFakeAiTestMode =
@@ -485,7 +472,14 @@ async function registerHandlers() {
       Logger.log("Background", "STORAGE_CHAT_SAVE handler called for:", chatId);
       Logger.log("Background", "Chat data keys:", Object.keys(data || {}));
       try {
-        const result = await storageManager.chat.save(chatId, data);
+        const expected = message.data.expectedWriteId;
+        const result = await storageManager.chat.save(
+          chatId,
+          data,
+          typeof expected === "string" || expected === null
+            ? expected
+            : undefined,
+        );
         Logger.log(
           "Background",
           "STORAGE_CHAT_SAVE success, saved to IndexedDB:",
@@ -546,72 +540,7 @@ async function registerHandlers() {
       const data = message.data.data;
       Logger.log("Background", "STORAGE_FILE_SAVE handler called for:", fileId);
 
-      // Convert serialized data back to Blob if needed
-      let storageData = data;
-      if (data && typeof data === "object") {
-        const rawData = data as FileRecord;
-        const mutableData: FileRecord = { ...rawData };
-        storageData = mutableData;
-
-        // Handle data.data (general file storage)
-        if (Array.isArray(rawData.data)) {
-          Logger.log(
-            "Background",
-            "Converting data.data Uint8Array back to Blob",
-          );
-          const blobType = asString(
-            rawData._blobType,
-            "application/octet-stream",
-          );
-          const uint8Array = new Uint8Array(asNumberArray(rawData.data));
-          const blob = new Blob([uint8Array], { type: blobType });
-          mutableData.data = blob;
-          delete mutableData._blobType;
-        }
-
-        // Handle motionData (MotionStorageService)
-        if (Array.isArray(rawData.motionData)) {
-          Logger.log(
-            "Background",
-            "Converting motionData Uint8Array back to Blob",
-          );
-          const blobType = asString(
-            rawData._motionBlobType,
-            "application/octet-stream",
-          );
-          const uint8Array = new Uint8Array(asNumberArray(rawData.motionData));
-          const blob = new Blob([uint8Array], { type: blobType });
-          mutableData.motionData = blob;
-          delete mutableData._motionBlobType;
-        }
-
-        if (Array.isArray(rawData.poseData)) {
-          mutableData.poseData = new Blob(
-            [new Uint8Array(asNumberArray(rawData.poseData))],
-            {
-              type: asString(rawData._poseBlobType, "application/octet-stream"),
-            },
-          );
-          delete mutableData._poseBlobType;
-        }
-
-        // Handle modelData (ModelStorageService)
-        if (Array.isArray(rawData.modelData)) {
-          Logger.log(
-            "Background",
-            "Converting modelData Uint8Array back to Blob",
-          );
-          const blobType = asString(
-            rawData._modelBlobType,
-            "application/octet-stream",
-          );
-          const uint8Array = new Uint8Array(asNumberArray(rawData.modelData));
-          const blob = new Blob([uint8Array], { type: blobType });
-          mutableData.modelData = blob;
-          delete mutableData._modelBlobType;
-        }
-      }
-
+      const storageData = deserializeBlobFields(data);
       try {
         const result = await storageManager.files.save(
           fileId,
@@ -631,58 +560,7 @@ async function registerHandlers() {
     MessageTypes.STORAGE_FILE_LOAD,
     async (message) => {
       const fileId = asString(message.data.fileId);
-      const result = (await storageManager.files.load(
-        fileId,
-      )) as FileRecord | null;
-
-      // Convert Blobs to Arrays for message serialization (structured clone limitation)
-      if (result && typeof result === "object") {
-        // Handle data.data (general file storage)
-        if (result.data instanceof Blob) {
-          Logger.log(
-            "Background",
-            "Converting data.data Blob to Uint8Array for transfer",
-          );
-          const blobType = result.data.type || "application/octet-stream";
-          const buffer = await result.data.arrayBuffer();
-          result.data = Array.from(new Uint8Array(buffer));
-          result._blobType = blobType;
-        }
-
-        // Handle motionData (MotionStorageService)
-        if (result.motionData instanceof Blob) {
-          Logger.log(
-            "Background",
-            "Converting motionData Blob to Uint8Array for transfer",
-          );
-          const blobType = result.motionData.type || "application/octet-stream";
-          const buffer = await result.motionData.arrayBuffer();
-          result.motionData = Array.from(new Uint8Array(buffer));
-          result._motionBlobType = blobType;
-        }
-
-        if (result.poseData instanceof Blob) {
-          const blobType = result.poseData.type || "application/octet-stream";
-          result.poseData = Array.from(
-            new Uint8Array(await result.poseData.arrayBuffer()),
-          );
-          result._poseBlobType = blobType;
-        }
-
-        // Handle modelData (ModelStorageService)
-        if (result.modelData instanceof Blob) {
-          Logger.log(
-            "Background",
-            "Converting modelData Blob to Uint8Array for transfer",
-          );
-          const blobType = result.modelData.type || "application/octet-stream";
-          const buffer = await result.modelData.arrayBuffer();
-          result.modelData = Array.from(new Uint8Array(buffer));
-          result._modelBlobType = blobType;
-        }
-      }
-
-      return result;
+      return serializeBlobFields(await storageManager.files.load(fileId));
     },
   );
 
@@ -705,18 +583,7 @@ async function registerHandlers() {
   backgroundBridge.registerHandler(
     MessageTypes.STORAGE_FILES_GET_ALL,
     async () => {
-      const files = await storageManager.files.getAll();
-      for (const entry of Object.values(files)) {
-        const fileData = entry as FileRecord;
-        if (fileData?.poseData instanceof Blob) {
-          const blobType = fileData.poseData.type || "application/octet-stream";
-          fileData.poseData = Array.from(
-            new Uint8Array(await fileData.poseData.arrayBuffer()),
-          );
-          fileData._poseBlobType = blobType;
-        }
-      }
-      return files;
+      return serializeBlobFieldMap(await storageManager.files.getAll());
     },
   );
 
@@ -724,52 +591,9 @@ async function registerHandlers() {
     MessageTypes.STORAGE_FILES_GET_BY_CATEGORY,
     async (message) => {
       const category = asString(message.data.category);
-      const files = await storageManager.files.getByCategory(category);
-
-      // Convert Blobs to Arrays for all files in the result
-      if (files && typeof files === "object") {
-        for (const [_fileId, entry] of Object.entries(files)) {
-          const fileData = entry as FileRecord;
-          if (fileData && typeof fileData === "object") {
-            // Handle data.data (general file storage)
-            if (fileData.data instanceof Blob) {
-              const blobType = fileData.data.type || "application/octet-stream";
-              const buffer = await fileData.data.arrayBuffer();
-              fileData.data = Array.from(new Uint8Array(buffer));
-              fileData._blobType = blobType;
-            }
-
-            // Handle motionData (MotionStorageService)
-            if (fileData.motionData instanceof Blob) {
-              const blobType =
-                fileData.motionData.type || "application/octet-stream";
-              const buffer = await fileData.motionData.arrayBuffer();
-              fileData.motionData = Array.from(new Uint8Array(buffer));
-              fileData._motionBlobType = blobType;
-            }
-
-            if (fileData.poseData instanceof Blob) {
-              const blobType =
-                fileData.poseData.type || "application/octet-stream";
-              fileData.poseData = Array.from(
-                new Uint8Array(await fileData.poseData.arrayBuffer()),
-              );
-              fileData._poseBlobType = blobType;
-            }
-
-            // Handle modelData (ModelStorageService)
-            if (fileData.modelData instanceof Blob) {
-              const blobType =
-                fileData.modelData.type || "application/octet-stream";
-              const buffer = await fileData.modelData.arrayBuffer();
-              fileData.modelData = Array.from(new Uint8Array(buffer));
-              fileData._modelBlobType = blobType;
-            }
-          }
-        }
-      }
-
-      return files;
+      return serializeBlobFieldMap(
+        await storageManager.files.getByCategory(category),
+      );
     },
   );
 

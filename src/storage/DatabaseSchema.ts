@@ -50,13 +50,18 @@ class VassistDatabase extends Dexie {
       // Indexes: category (for grouping related data)
       data: "key, category, updatedAt",
     });
+    this.version(2).stores({
+      chatReceipts: "++sequence, &[chatId+operation], chatId",
+    });
   }
 
   /**
    * Clear all tables (for development/testing only)
    */
   async clearAll() {
-    await this.tables.forEach((table) => table.clear());
+    await this.transaction("rw", this.tables, async () => {
+      await Promise.all(this.tables.map((table) => table.clear()));
+    });
   }
 
   /**

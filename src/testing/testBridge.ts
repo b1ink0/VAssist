@@ -173,6 +173,8 @@ const TEST_RUNTIME_MARKERS = {
 } as const;
 
 type TestWindow = Window & {
+  beforeFakeReply?: () => Promise<void>;
+  afterFakeChunk?: () => Promise<void>;
   [TEST_RUNTIME_MARKERS.fakeMediaInstalled]?: boolean;
   [TEST_RUNTIME_MARKERS.fakeAiInstalled]?: boolean;
   [TEST_RUNTIME_MARKERS.fakeLanguageModelInstalled]?: boolean;
@@ -624,6 +626,7 @@ const installFakeAiServices = (): void => {
 
     try {
       if (onStream) {
+        await testWindow.beforeFakeReply?.();
         for await (const chunk of streamFakeText(response)) {
           if (abortedFakeRequestId === requestId) {
             return {
@@ -635,6 +638,7 @@ const installFakeAiServices = (): void => {
           }
 
           await onStream(chunk);
+          await testWindow.afterFakeChunk?.();
         }
       }
 
@@ -1055,6 +1059,8 @@ const getPersistedChatMessagesFromTree = (
 }> => {
   const nodeMap = buildPersistedNodeMap(treeData.tree);
   const messages: Array<{
+    generations?: ChatNode["generations"];
+    responseState?: ChatNode["responseState"];
     id: string;
     role: FlatChatMessage["role"];
     content: string;
@@ -1072,6 +1078,8 @@ const getPersistedChatMessagesFromTree = (
       role: node.role,
       content: node.content ?? "",
       branchInfo: getPersistedBranchInfo(node, nodeMap),
+      generations: node.generations,
+      responseState: node.responseState,
     });
   }
 
@@ -1300,18 +1308,10 @@ export const prepareVAssistTestRuntime = async (): Promise<void> => {
     return;
   }
 
-  await clearPersistedState();
-
   if (pendingBootstrap.kind === "setup-wizard-state") {
-    await seedSetupWizardState({
-      ...pendingBootstrap.options,
-      clearFirst: false,
-    });
+    await seedSetupWizardState(pendingBootstrap.options);
     return;
   }
 
-  await seedCompletedAppState({
-    ...pendingBootstrap.options,
-    clearFirst: false,
-  });
+  await seedCompletedAppState(pendingBootstrap.options);
 };

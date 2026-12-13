@@ -2,7 +2,7 @@
  * Background Storage Service
  */
 
-import storageManager from "../../storage";
+import storage from "../proxies/StorageServiceProxy";
 import Logger from "../common/LoggerService";
 
 type BackgroundData = {
@@ -11,11 +11,6 @@ type BackgroundData = {
   mimeType: string;
   isActive: boolean;
   metadata: Record<string, unknown>;
-};
-
-type StoredBackground = {
-  fileId: string;
-  data?: Partial<BackgroundData>;
 };
 
 class BackgroundStorageService {
@@ -78,9 +73,7 @@ class BackgroundStorageService {
       const displayName = name || file.name.replace(/\.[^/.]+$/, "");
 
       // Read file as blob
-      const imageBlob = new Blob([await file.arrayBuffer()], {
-        type: file.type,
-      });
+      const imageBlob = file.slice(0, file.size, file.type);
 
       const data = {
         name: displayName,
@@ -94,7 +87,7 @@ class BackgroundStorageService {
         },
       };
 
-      await storageManager.files.save(id, data, this.CATEGORY);
+      await storage.fileSave(id, data, this.CATEGORY);
 
       Logger.log(
         "BackgroundStorage",
@@ -122,7 +115,7 @@ class BackgroundStorageService {
     }>
   > {
     try {
-      const backgroundsObj = (await storageManager.files.getByCategory(
+      const backgroundsObj = (await storage.filesGetByCategory(
         this.CATEGORY,
       )) as Record<string, Partial<BackgroundData>>;
 
@@ -169,18 +162,16 @@ class BackgroundStorageService {
     metadata: Record<string, unknown>;
   } | null> {
     try {
-      const bg = (await storageManager.files.load(
-        id,
-      )) as StoredBackground | null;
+      const bg = (await storage.fileLoad(id)) as BackgroundData | null;
       if (!bg) return null;
 
       return {
-        id: bg.fileId,
-        name: bg.data?.name,
-        isActive: bg.data?.isActive || false,
-        mimeType: bg.data?.mimeType,
-        imageData: bg.data?.imageData,
-        metadata: bg.data?.metadata || {},
+        id,
+        name: bg.name,
+        isActive: bg.isActive || false,
+        mimeType: bg.mimeType,
+        imageData: bg.imageData,
+        metadata: bg.metadata || {},
       };
     } catch (error) {
       Logger.error("BackgroundStorage", "Failed to get background:", error);
@@ -199,17 +190,15 @@ class BackgroundStorageService {
     imageUrl: string | null;
   } | null> {
     try {
-      const backgroundsObj = (await storageManager.files.getByCategory(
+      const entries = (await storage.filesGetMetadataByCategory(
         this.CATEGORY,
-      )) as Record<string, Partial<BackgroundData>>;
-
-      const activeEntry = Object.entries(backgroundsObj).find(
-        ([_, data]) => data?.isActive === true,
+      )) as Record<string, { value?: Partial<BackgroundData> }>;
+      const fileId = Object.keys(entries).find(
+        (key) => entries[key]?.value?.isActive,
       );
-
-      if (!activeEntry) return null;
-
-      const [fileId, data] = activeEntry;
+      if (!fileId) return null;
+      const data = await this.getBackground(fileId);
+      if (!data) return null;
       return {
         id: fileId,
         name: data?.name,
@@ -232,17 +221,20 @@ class BackgroundStorageService {
    */
   async setActiveBackground(id: string | null): Promise<void> {
     try {
-      const backgroundsObj = (await storageManager.files.getByCategory(
+      const entries = (await storage.filesGetMetadataByCategory(
         this.CATEGORY,
-      )) as Record<string, Partial<BackgroundData>>;
-
-      for (const [fileId, data] of Object.entries(backgroundsObj)) {
+      )) as Record<string, { value?: Partial<BackgroundData> }>;
+      for (const [fileId, entry] of Object.entries(entries)) {
         const newIsActive = fileId === id;
-        if (data?.isActive !== newIsActive) {
-          await storageManager.files.save(
+        if (Boolean(entry.value?.isActive) !== newIsActive) {
+          const data = (await storage.fileLoad(
+            fileId,
+          )) as BackgroundData | null;
+          if (!data) continue;
+          await storage.fileSave(
             fileId,
             {
-              ...(data || {}),
+              ...data,
               isActive: newIsActive,
             },
             this.CATEGORY,
@@ -274,7 +266,7 @@ class BackgroundStorageService {
    */
   async deleteBackground(id: string): Promise<void> {
     try {
-      await storageManager.files.remove(id);
+      await storage.fileRemove(id);
       Logger.log("BackgroundStorage", `Background deleted: ${id}`);
     } catch (error) {
       Logger.error("BackgroundStorage", "Failed to delete background:", error);
@@ -289,15 +281,13 @@ class BackgroundStorageService {
    */
   async updateBackgroundName(id: string, newName: string): Promise<void> {
     try {
-      const bg = (await storageManager.files.load(
-        id,
-      )) as StoredBackground | null;
+      const bg = (await storage.fileLoad(id)) as BackgroundData | null;
       if (!bg) throw new Error("Background not found");
 
-      await storageManager.files.save(
+      await storage.fileSave(
         id,
         {
-          ...bg.data,
+          ...bg,
           name: newName,
         },
         this.CATEGORY,

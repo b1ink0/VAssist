@@ -2,6 +2,39 @@ apply plugin: 'com.android.application'
 apply plugin: 'kotlin-android'
 apply plugin: 'org.jetbrains.kotlin.plugin.compose'
 
+// Compile the same named SQLite statements that Vite bundles for Electron.
+def catalogSource = file('../../src/storage/sqlite/queries.json')
+def migrationSource = file('../../src/storage/sqlite/migrations.json')
+def catalogOutput = layout.buildDirectory.dir("generated/source/catalog")
+def generateCatalogSql = tasks.register('generateCatalogSql') {
+    inputs.files(catalogSource, migrationSource)
+    outputs.dir(catalogOutput)
+    doLast {
+        def queries = new groovy.json.JsonSlurper().parse(catalogSource)
+        def migrations = new groovy.json.JsonSlurper().parse(migrationSource)
+        def target = catalogOutput.get().file("CatalogSql.kt").asFile
+        target.parentFile.mkdirs()
+        target.withWriter("UTF-8") { out ->
+            out.println 'package com.vassist.app.storage.sqlite'
+            out.println 'internal object CatalogSql {'
+            ['catalog', 'profile'].each { db ->
+                out.println "    val ${db}Migrations = listOf("
+                migrations[db].each { step ->
+                    out.println "        SqlStep(${groovy.json.JsonOutput.toJson(step.id)}, listOf("
+                    step.statements.each { out.println "            ${groovy.json.JsonOutput.toJson(it)}," }
+                    out.println "        )),"
+                }
+                out.println "    )"
+            }
+            queries.each { name, value ->
+                out.println "    const val ${name} = ${groovy.json.JsonOutput.toJson(value)}"
+            }
+            out.println '}'
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn(generateCatalogSql) }
+
 android {
     namespace "com.vassist.app"
     compileSdk rootProject.ext.compileSdkVersion
@@ -48,6 +81,7 @@ android {
     
     sourceSets {
         main.java.srcDirs += 'src/main/kotlin'
+        main.java.srcDir catalogOutput
         // Qualcomm QNN HTP runtime libs are fetched automatically by the
         // fetchQnnLibs task below (pinned QAIRT Community archive) and staged
         // into build/generated/qnnJniLibs. See documentation/android-qnn.md

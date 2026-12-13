@@ -53,6 +53,8 @@ class TTSService {
   private isPlaying: boolean;
   private isStopped: boolean;
   private currentAudio: HTMLAudioElement | null;
+  private readonly replyUrls = new Set<string>();
+  private stopCurrentClip: (() => void) | undefined;
   private currentPlaybackSession: string | null;
   private stoppedSessionIds: Set<string>;
   private blobUrls: Set<string>;
@@ -398,6 +400,18 @@ class TTSService {
   markSessionComplete(sessionId: string | null): void {
     if (!sessionId) return;
     this.completedSessions.add(sessionId);
+    // Short clips may drain before the model reports its final token.
+    if (
+      sessionId === this.currentPlaybackSession &&
+      this.hasSessionStarted &&
+      !this.isPlaying &&
+      !this.audioQueue.length &&
+      !this.currentAudio
+    ) {
+      this.currentPlaybackSession = null;
+      this.hasSessionStarted = false;
+      this._dispatchEvent("audioEnd", { sessionId });
+    }
     Logger.log("TTSService", `Session marked complete: ${sessionId}`);
   }
 
@@ -1070,6 +1084,29 @@ class TTSService {
     return this.isPlaying || this.audioQueue.length > 0;
   }
 
+  // Only this path transfers URL ownership. Manual playback retains its own URLs.
+  queueReply(
+    text: string,
+    audio: Blob,
+    bvmdUrl: string | undefined,
+    id: string,
+  ) {
+    if (this.isStopped || this.stoppedSessionIds.has(id)) return false;
+    const url = URL.createObjectURL(audio);
+    this.replyUrls.add(url);
+    try {
+      this.queueAudio(text, url, bvmdUrl, id);
+      return this.replyUrls.has(url);
+    } catch (error) {
+      this.releaseReply(url);
+      throw error;
+    }
+  }
+
+  private releaseReply(url: string) {
+    if (this.replyUrls.delete(url)) URL.revokeObjectURL(url);
+  }
+
   /**
    * Add audio to playback queue with optional BVMD and text
    * @param {string} text - Text being spoken
@@ -1176,6 +1213,8 @@ class TTSService {
       await this.playAudio(text, audioUrl, bvmdUrl, sessionId);
     } catch (error) {
       Logger.error("TTSService", "Playback error:", error);
+    } finally {
+      this.releaseReply(audioUrl);
     }
 
     // Dispatch audioFinished event when this audio finishes
@@ -1219,6 +1258,7 @@ class TTSService {
 
       const audio = new Audio(audioUrl);
       this.currentAudio = audio;
+      this.stopCurrentClip = resolve;
       let usingLiveLipSync = false;
       let usingGenericLipSync = false;
 
@@ -1226,6 +1266,7 @@ class TTSService {
       audio.addEventListener(
         "play",
         () => {
+          if (this.currentAudio !== audio) return;
           Logger.log("TTSService", "Audio playback started");
 
           this._dispatchEvent("speak", {
@@ -1251,6 +1292,8 @@ class TTSService {
       );
 
       audio.onended = () => {
+        if (this.currentAudio !== audio) return;
+        this.stopCurrentClip = undefined;
         Logger.log("TTSService", "Audio playback finished");
         liveLipSyncService.detach(audio);
         this.currentAudio = null;
@@ -1294,13 +1337,21 @@ class TTSService {
         resolve();
       };
 
-      audio.onerror = (error: Event | string) => {
-        Logger.error("TTSService", "Audio playback error:", error);
+      const fail = (error: unknown) => {
+        if (this.currentAudio !== audio) return;
+        this.stopCurrentClip = undefined;
         liveLipSyncService.detach(audio);
         this.currentAudio = null;
-
+        this.isPlaying = false;
+        if (this.audioQueue.length) void this.playNextInQueue();
+        else if (sessionId && this.isSessionComplete(sessionId)) {
+          this.currentPlaybackSession = null;
+          this.hasSessionStarted = false;
+          this._dispatchEvent("audioEnd", { sessionId });
+        }
         reject(error);
       };
+      audio.onerror = fail;
 
       const startPlayback = async () => {
         // A generated BVMD means live initialization failed earlier, so keep
@@ -1309,6 +1360,10 @@ class TTSService {
         if (!bvmdUrl) {
           usingLiveLipSync = await liveLipSyncService.attach(audio);
           usingGenericLipSync = !usingLiveLipSync;
+        }
+        if (this.currentAudio !== audio) {
+          liveLipSyncService.detach(audio);
+          return;
         }
         audioVisualizationService.monitorPlayback(
           audio,
@@ -1321,10 +1376,7 @@ class TTSService {
         );
       };
 
-      void startPlayback().catch((error) => {
-        liveLipSyncService.detach(audio);
-        reject(error);
-      });
+      void startPlayback().catch(fail);
     });
   }
 
@@ -1414,11 +1466,12 @@ class TTSService {
     if (this.currentAudio) {
       liveLipSyncService.detach(this.currentAudio);
       this.currentAudio.pause();
-      // Force the audio to end to resolve any pending Promise
-      this.currentAudio.currentTime = 0;
+      this.stopCurrentClip?.();
+      this.stopCurrentClip = undefined;
       this.currentAudio = null;
     }
 
+    for (const url of this.replyUrls) this.releaseReply(url);
     // Clear queue completely
     this.audioQueue = [];
     this.isPlaying = false;

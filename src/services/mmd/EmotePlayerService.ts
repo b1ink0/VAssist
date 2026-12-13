@@ -51,6 +51,7 @@ class EmotePlayerService {
   private currentMotionUrl: string | null;
   private currentCameraUrl: string | null;
   private animationManagerRef: AnimationManagerLike | null;
+  private playbackRevision = 0;
   private isPlaying: boolean;
   private currentEmoteId: string | null;
   private autoPlayActive: boolean;
@@ -122,18 +123,23 @@ class EmotePlayerService {
     );
   }
 
+  private scheduleNext(): void {
+    const revision = this.playbackRevision;
+    setTimeout(() => {
+      if (revision === this.playbackRevision) void this.playNextInQueue();
+    }, this.autoPlayDelay);
+  }
+
   private finalizePlayback(
     audioUrl: string,
     motionUrl: string,
     cameraUrl: string | null,
   ): void {
-    this.clearDelayedFinalizeTimeout();
+    if (audioUrl !== this.currentAudioUrl) return;
     this.cleanup(audioUrl, motionUrl, cameraUrl);
 
     if (this.autoPlayActive) {
-      setTimeout(() => {
-        this.playNextInQueue();
-      }, this.autoPlayDelay);
+      this.scheduleNext();
     }
   }
 
@@ -142,8 +148,17 @@ class EmotePlayerService {
    * @param {AnimationManager} manager - Animation manager instance
    */
   setAnimationManager(manager: AnimationManagerLike): void {
+    if (this.animationManagerRef && this.animationManagerRef !== manager) {
+      this.detachAnimationManager(this.animationManagerRef);
+    }
     this.animationManagerRef = manager;
     Logger.log("EmotePlayer", "Animation manager connected");
+  }
+
+  detachAnimationManager(manager: AnimationManagerLike): void {
+    if (this.animationManagerRef !== manager) return;
+    this.animationManagerRef = null;
+    this.stopAutoPlay();
   }
 
   /**
@@ -155,6 +170,7 @@ class EmotePlayerService {
     emoteId: string,
     audioOwner = this.audioListener,
   ): Promise<void> {
+    let revision = ++this.playbackRevision;
     try {
       if (this.isPlaying) {
         Logger.warn(
@@ -162,6 +178,7 @@ class EmotePlayerService {
           "Already playing an emote, stopping current",
         );
         this.stopEmote();
+        revision = this.playbackRevision;
       }
 
       if (!this.animationManagerRef) {
@@ -173,6 +190,7 @@ class EmotePlayerService {
       Logger.log("EmotePlayer", `Playing emote: ${emoteId}`);
 
       const emote = await emoteStorageService.getEmote(emoteId);
+      if (revision !== this.playbackRevision) return;
       if (!emote) {
         throw new Error(`Emote ${emoteId} not found`);
       }
@@ -186,8 +204,8 @@ class EmotePlayerService {
         "application/octet-stream",
       );
       const audioUrl = URL.createObjectURL(audioBlob);
-      const motionUrl = URL.createObjectURL(motionBlob);
       this.currentAudioUrl = audioUrl;
+      const motionUrl = URL.createObjectURL(motionBlob);
       this.currentMotionUrl = motionUrl;
 
       // Create camera animation URL if camera data exists (optional)
@@ -215,7 +233,7 @@ class EmotePlayerService {
       let animationQueued = false;
 
       audio.addEventListener("play", () => {
-        if (animationQueued) {
+        if (audio !== this.currentAudio || animationQueued) {
           return;
         }
         animationQueued = true;
@@ -243,6 +261,7 @@ class EmotePlayerService {
       });
 
       audio.addEventListener("ended", () => {
+        if (audio !== this.currentAudio) return;
         Logger.log("EmotePlayer", "Emote audio ended");
 
         const audioDuration = this.getAudioDuration();
@@ -261,16 +280,18 @@ class EmotePlayerService {
       });
 
       audio.addEventListener("error", (error) => {
+        if (audio !== this.currentAudio) return;
         Logger.error("EmotePlayer", "Audio playback error:", error);
 
         this.cleanup(audioUrl, motionUrl, cameraUrl);
       });
 
       await audio.play();
-      this.notifyPlayback();
+      if (audio === this.currentAudio) this.notifyPlayback();
     } catch (error) {
+      if (revision !== this.playbackRevision) return;
       Logger.error("EmotePlayer", "Failed to play emote:", error);
-      this.isPlaying = false;
+      this.cleanup();
       throw error;
     }
   }
@@ -324,6 +345,7 @@ class EmotePlayerService {
    * Stop currently playing emote
    */
   stopEmote(): void {
+    this.playbackRevision++;
     this.clearDelayedFinalizeTimeout();
     if (this.currentAudio) {
       this.currentAudio.pause();
@@ -610,9 +632,7 @@ class EmotePlayerService {
 
       // If error, continue to next emote after delay
       if (this.autoPlayActive) {
-        setTimeout(() => {
-          this.playNextInQueue();
-        }, this.autoPlayDelay);
+        this.scheduleNext();
       }
     }
   }

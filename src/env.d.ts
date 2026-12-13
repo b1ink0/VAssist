@@ -1,11 +1,11 @@
-import type { VAssistTestApi } from "./testing/testBridge";
-
-import type { VAssistEmbedApi, VAssistEmbedConfig } from "./embed/config";
-
 /**
  * Build-time environment constants
  * These are injected by Vite at build time via the `define` option
  */
+
+import type { VAssistTestApi } from "./testing/testBridge";
+
+import type { VAssistEmbedApi, VAssistEmbedConfig } from "./embed/config";
 
 interface ImportMetaEnv {
   readonly VITE_VASSIST_TEST_MODE?: string;

@@ -1,3 +1,4 @@
+import { createServer, type Server } from "node:net";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os, { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -122,6 +123,83 @@ test("IPC start, stop and retry run in submission order across delayed initializ
   expect(events).toEqual(["init", "start", "stop", "init", "start"]);
   expect(running).toBe(true);
   await manager.stopIfRunning();
+});
+
+test("native bootstrap and renderer share one listener and recover from a conflicting rebind", async () => {
+  const reserve = async () => {
+    const socket = createServer();
+    await new Promise<void>((resolve, reject) => {
+      socket.once("error", reject);
+      socket.listen(0, "127.0.0.1", resolve);
+    });
+    return { socket, port: (socket.address() as { port: number }).port };
+  };
+  const release = (socket: Server) =>
+    new Promise<void>((resolve) => socket.close(() => resolve()));
+  const busy = await reserve();
+  const free = await reserve();
+  await release(free.socket);
+  const handlers = new Map();
+  let instance: LocalAIServer | undefined;
+  class ObservedServer extends LocalAIServer {
+    constructor() {
+      super();
+      instance = this;
+    }
+  }
+  const manager = createLocalServerManager({
+    LocalAIServer: ObservedServer,
+    fs,
+    path,
+    baseDir: ".",
+    getModelsDir: () => ".",
+  } as any);
+  manager.registerIPCHandlers({
+    handle: (name: string, cb: unknown) => handlers.set(name, cb),
+  } as any);
+  const config = {
+    serverPort: free.port,
+    decisionBackend: "cpu",
+    decisionContextSize: 1234,
+  };
+  try {
+    const [boot, attach] = await Promise.all([
+      manager.bootstrap({ ...config, threads: undefined }),
+      handlers.get("server:start")({}, config),
+    ]);
+    expect(boot.success).toBe(true);
+    expect(attach.attached).toBe(true);
+    expect(instance?.config.decision.contextSize).toBe(1234);
+    expect(instance?.config.decision.backend).toBe("cpu");
+    const first = instance?.server;
+    const update = await handlers.get("server:start")(
+      {},
+      { ...config, decisionContextSize: 2048 },
+    );
+    expect(update.success).toBe(true);
+    expect(instance?.server).toBe(first);
+    expect(instance?.config.decision.contextSize).toBe(2048);
+    const conflict = await handlers.get("server:start")(
+      {},
+      { serverPort: busy.port },
+    );
+    expect(conflict.success).toBe(false);
+    expect((await handlers.get("server:status")()).error).toContain(
+      String(busy.port),
+    );
+    await release(busy.socket);
+    expect(
+      (await handlers.get("server:start")({}, { serverPort: busy.port }))
+        .success,
+    ).toBe(true);
+    expect((await fetch("http://127.0.0.1:" + busy.port + "/health")).ok).toBe(
+      true,
+    );
+    expect((await handlers.get("server:status")()).error).toBeNull();
+  } finally {
+    if (busy.socket.listening) await release(busy.socket);
+    await manager.stopIfRunning();
+  }
 });
 
 test("host budgets media and tools without removing tool results or counting base64 as text", () => {

@@ -16,6 +16,13 @@ console.log("Preload script is executing!");
  * Expose protected methods to the renderer process
  */
 const appBridge = {
+  profileCatalog: (
+    request: import("../src/storage/sqlite/protocol").CatalogRequest,
+    bytes?: ArrayBuffer,
+  ) => ipcRenderer.invoke("profile:catalog", request, bytes),
+  profileSettings: (
+    command: import("../src/storage/profile/settings").ProfileCommand,
+  ) => ipcRenderer.invoke("profile:settings", command),
   desktopToolbar: desktopToolbarHost,
   selectionToolbar,
   xr: {

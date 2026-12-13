@@ -88,6 +88,12 @@ interface TTSServiceLike {
   ): Promise<TTSQueueItem[]>;
   getQueueLength(): number;
   isAudioActive(): boolean;
+  queueReply(
+    text: string,
+    audio: Blob,
+    bvmdUrl: string | undefined,
+    id: string,
+  ): boolean;
   queueAudio(
     text: string,
     audioUrl: string,
@@ -644,6 +650,15 @@ class TTSServiceProxy extends ServiceProxy {
    * Always use direct service in main world
    * @returns {boolean} True if audio is active
    */
+  queueReply(
+    text: string,
+    audio: Blob,
+    bvmdUrl: string | undefined,
+    id: string,
+  ) {
+    return this.directService.queueReply(text, audio, bvmdUrl, id);
+  }
+
   isAudioActive(): boolean {
     return this.directService.isAudioActive();
   }

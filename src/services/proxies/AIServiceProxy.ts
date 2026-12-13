@@ -194,8 +194,11 @@ class AIServiceProxy extends ServiceProxy {
     messages: AIMessage[],
     onStream: ((chunk: string) => void) | null = null,
     options: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<AIServiceResponse> {
+    signal?.throwIfAborted();
     await this.ensureConfigured();
+    signal?.throwIfAborted();
 
     const hostBridge = this.getHostTransportBridge()?.ai;
     if (hostBridge) {
@@ -203,7 +206,7 @@ class AIServiceProxy extends ServiceProxy {
         const response = await hostBridge.sendMessage({
           messages,
           options,
-          signal: null,
+          signal: signal ?? null,
           onStream,
         });
 
@@ -225,7 +228,12 @@ class AIServiceProxy extends ServiceProxy {
 
     if (this.isExtension) {
       // Extension mode: streaming via message bridge
-      return await this.sendMessageViabridge(messages, onStream, options);
+      return await this.sendMessageViabridge(
+        messages,
+        onStream,
+        options,
+        signal,
+      );
     } else {
       // Dev mode: direct service call
       return await this.directService.sendMessage(
@@ -248,8 +256,10 @@ class AIServiceProxy extends ServiceProxy {
     messages: AIMessage[],
     onStream: ((chunk: string) => void) | null,
     options: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<AIServiceResponse> {
     const bridge = await this.waitForBridge();
+    signal?.throwIfAborted();
     if (!bridge) {
       throw new Error("AIServiceProxy: Bridge not available");
     }
@@ -264,7 +274,8 @@ class AIServiceProxy extends ServiceProxy {
 
         // Flag for the background to rebuild an onReasoning callback
         // (functions cannot cross the bridge)
-        const wantsThinking = typeof options.onReasoning === "function";
+        const { onReasoning, ...wireOptions } = options;
+        const wantsThinking = typeof onReasoning === "function";
         let fullThinking = "";
         let contextUsage: ContextUsage | undefined;
         await bridge.sendStreamingMessage(
@@ -272,7 +283,7 @@ class AIServiceProxy extends ServiceProxy {
           {
             messages,
             options: {
-              ...options,
+              ...wireOptions,
               streaming: true,
               ...(wantsThinking ? { thinkingStream: true } : {}),
             },

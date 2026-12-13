@@ -99,11 +99,6 @@ function StoreBootstrapInner({
   const desktopThemeMode = useConfigStore(
     (state) => state.uiConfig.backgroundDetection?.mode,
   );
-  const hasConfigHydrated = useConfigStore((state) => state.hasHydrated);
-  const applyEmbedConfigToCurrentState = useConfigStore(
-    (state) => state.applyEmbedConfigToCurrentState,
-  );
-
   const refreshDesktopApi = useRefreshDesktopApi();
   const refreshAndroidApi = useRefreshAndroidApi();
 
@@ -116,12 +111,6 @@ function StoreBootstrapInner({
     setResolvedEmbedConfig(embedConfig, embedConfig.mount.hostId);
     setActiveEmbedHostId(embedConfig.mount.hostId);
   }, [embedConfig]);
-
-  useEffect(() => {
-    if (hasConfigHydrated) {
-      void applyEmbedConfigToCurrentState(embedConfig);
-    }
-  }, [applyEmbedConfigToCurrentState, embedConfig, hasConfigHydrated]);
 
   const themeRoot = useMemo(
     () => getVAssistThemeRootAttributes(embedConfig),

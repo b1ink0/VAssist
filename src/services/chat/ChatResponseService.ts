@@ -1,8 +1,14 @@
 import { readContextUsage, type ContextUsage } from "../../types/contextUsage";
 import { ConversationStates } from "../audio/VoiceConversationService";
 import { PromptConfig } from "../../config/promptConfig";
-import type { ChatService } from "./ChatService";
-import type { ChatSessionRuntime } from "./ChatSessionRuntime";
+import { ThinkStreamSplitter, stripThinking } from "../../utils/thinking";
+import { ReplySpeech, type SpeechOutput } from "./ReplySpeech";
+import { runGeneration, type GenerationContext } from "./GenerationRunner";
+import type { GenerationKind, ChatService } from "./ChatService";
+import type {
+  ChatSessionRuntime,
+  GenerationCommand,
+} from "./ChatSessionRuntime";
 import {
   toChatMessageItems,
   type AppStoreState,
@@ -18,6 +24,7 @@ export interface AIMessage {
 }
 
 export interface AIResult {
+  response?: string | null;
   contextUsage?: ContextUsage;
   success: boolean;
   cancelled?: boolean;
@@ -25,14 +32,16 @@ export interface AIResult {
 }
 
 export interface AIServiceLike {
-  isConfigured: () => boolean;
+  isConfigured: () => boolean | Promise<boolean>;
+  ensureConfigured?: () => Promise<void>;
   sendMessage: (
     messages: AIMessage[],
     onStream?: (chunk: string) => void | Promise<void>,
     options?: unknown,
+    signal?: AbortSignal,
   ) => Promise<AIResult>;
   isGenerating: () => boolean;
-  abortRequest: () => void;
+  abortRequest: () => unknown;
 }
 
 export interface TTSGenerateResult {
@@ -41,13 +50,20 @@ export interface TTSGenerateResult {
 }
 
 export interface TTSServiceLike {
-  isConfigured: () => boolean;
-  resumePlayback: () => void;
+  isConfigured: () => boolean | Promise<boolean>;
+  ensureConfigured?: () => Promise<void>;
+  resumePlayback: () => Promise<void> | void;
   stopPlayback: () => void;
   generateSpeech: (
     text: string,
     withLipSync?: boolean,
   ) => Promise<TTSGenerateResult | null>;
+  queueReply: (
+    text: string,
+    audio: Blob,
+    bvmdUrl: string | undefined,
+    id: string,
+  ) => boolean;
   queueAudio: (
     text: string,
     audioUrl: string,
@@ -87,9 +103,9 @@ export interface DocumentInteractionServiceLike {
 interface ChatResponseDependencies {
   chatSession: ChatSessionRuntime;
   chatService: ChatService;
-  streamAbortControllerRef: { current: AbortController | null };
   aiService: AIServiceLike;
   ttsService: TTSServiceLike;
+  speechOutput: SpeechOutput;
   storageService: StorageServiceLike;
   documentInteractionService: DocumentInteractionServiceLike;
   getSystemPromptFromConfig: (config: Record<string, unknown>) => string;
@@ -116,491 +132,6 @@ function publishDraft(
     }
     return toChatMessageItems(chat.getMessages());
   });
-}
-
-export async function streamChatResponse({
-  chatSession,
-  chatService,
-  streamAbortControllerRef,
-  aiService,
-  ttsService,
-  storageService,
-  documentInteractionService,
-  getSystemPromptFromConfig,
-  canUseAssistant,
-  triggerAssistantAction,
-  idleAssistant,
-  setChatMessages,
-  setIsProcessing,
-  getErrorMessage,
-}: ChatResponseDependencies) {
-  const generation = chatSession.generation();
-  // Create abort controller for this stream
-  const abortController = new AbortController();
-  streamAbortControllerRef.current = abortController;
-  generation.signal.addEventListener("abort", () => abortController.abort(), {
-    once: true,
-  });
-
-  const autoTTSSessionId = `auto_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-
-  let savedConfig = DefaultAIConfig;
-  let ttsConfig = DefaultTTSConfig;
-  try {
-    savedConfig = await storageService.configLoad("aiConfig", DefaultAIConfig);
-    ttsConfig = await storageService.configLoad("ttsConfig", DefaultTTSConfig);
-  } catch (configError) {
-    Logger.warn("ChatController", "Failed to load config:", configError);
-  }
-  if (!generation.isCurrent() || abortController.signal.aborted)
-    return { success: false, cancelled: true };
-
-  const systemPrompt = getSystemPromptFromConfig(savedConfig);
-  const messages = chatService.getFormattedMessages(systemPrompt);
-
-  // DOCUMENT INTERACTION: Extract page context based on user query
-  // SKIP if user has attachments (images/audios) or on Android/Desktop platforms
-  const lastUserMessage = chatService.getLastUserMessage();
-  const hasAttachments =
-    lastUserMessage &&
-    ((lastUserMessage.images && lastUserMessage.images.length > 0) ||
-      (lastUserMessage.audios && lastUserMessage.audios.length > 0));
-
-  if (
-    lastUserMessage &&
-    lastUserMessage.content &&
-    !hasAttachments &&
-    !isAndroid &&
-    !isDesktop
-  ) {
-    Logger.log("ChatController", "Starting document interaction analysis...");
-
-    // Check if aborted before starting
-    if (abortController.signal.aborted) {
-      Logger.log(
-        "ChatController",
-        "Document interaction cancelled before starting",
-      );
-      return { success: false, cancelled: true };
-    }
-
-    try {
-      // Create AI send function for the analyzer (with utility session option)
-      const aiSendMessage = async (
-        aiMessages: AIMessage[],
-        onStream?: (chunk: string) => void | Promise<void>,
-        options?: unknown,
-      ): Promise<AIResult> => {
-        return await aiService.sendMessage(aiMessages, onStream, options);
-      };
-
-      const pageContext = await documentInteractionService.getContextForQuery(
-        lastUserMessage.content,
-        aiSendMessage,
-        abortController.signal,
-      );
-
-      // Check if aborted after document interaction
-      if (abortController.signal.aborted) {
-        Logger.log(
-          "ChatController",
-          "Stream cancelled after document interaction",
-        );
-        return { success: false, cancelled: true };
-      }
-
-      Logger.log(
-        "ChatController",
-        "Document interaction complete, message count:",
-        chatService.getMessageCount(),
-      );
-
-      if (pageContext) {
-        Logger.log("ChatController", "Injecting page context into AI prompt");
-        // Add context to the last user message
-        const lastMessage = messages[messages.length - 1];
-        if (lastMessage && lastMessage.role === "user") {
-          lastMessage.content = pageContext + lastMessage.content;
-        }
-      }
-    } catch (error) {
-      Logger.warn("ChatController", "Failed to extract page context:", error);
-      // Continue without context - non-critical error
-    }
-  } else if (hasAttachments) {
-    Logger.log(
-      "ChatController",
-      "Skipping document interaction - user has attachments (images/audios)",
-    );
-  }
-
-  const ttsEnabled = ttsConfig.enabled && ttsService.isConfigured();
-
-  Logger.log("ChatController", "System prompt:", systemPrompt);
-  Logger.log("ChatController", "Messages to AI:", messages);
-
-  if (ttsEnabled) {
-    ttsService.resumePlayback();
-  }
-
-  let fullResponse = "";
-  let fullResponseRaw = "";
-  let fullThinking = "";
-  let previousDisplayLength = 0;
-
-  let thinkingFramePending = false;
-  const flushThinkingDelta = () => {
-    if (!thinkingFramePending) return;
-    thinkingFramePending = false;
-    if (!generation.isCurrent() || abortController.signal.aborted) return;
-    if (chatService.getLastMessage()?.role === "assistant") {
-      chatService.updateLastMessage(fullResponse, fullThinking);
-    } else {
-      chatService.addMessage(
-        "assistant",
-        fullResponse,
-        null,
-        null,
-        fullThinking,
-      );
-    }
-    publishDraft(chatService, setChatMessages);
-  };
-  const applyThinkingDelta = (thinkingChunk: string) => {
-    if (!generation.isCurrent() || abortController.signal.aborted) return;
-    fullThinking += thinkingChunk;
-    if (thinkingFramePending) return;
-    thinkingFramePending = true;
-    requestAnimationFrame(flushThinkingDelta);
-  };
-  let hasSwitchedToSpeaking = false;
-  let textBuffer = "";
-  const allChunks: string[] = [];
-  let nextChunkToGenerate = 0;
-  const MAX_QUEUED_AUDIO = 3;
-  let isGeneratingChunk = false;
-
-  /**
-   * Generates TTS for a text chunk with lip sync.
-   *
-   * @param {number} chunkIndex - Index of chunk to generate
-   */
-  const generateTTSChunk = async (chunkIndex: number) => {
-    // Check if aborted (stop button pressed, chat closed, etc.)
-    if (abortController.signal.aborted) {
-      Logger.log(
-        "ChatController",
-        "TTS generation aborted, stopping chunk generation",
-      );
-      return;
-    }
-
-    if (chunkIndex >= allChunks.length) return;
-
-    const chunkText = allChunks[chunkIndex];
-
-    if (
-      !chunkText ||
-      typeof chunkText !== "string" ||
-      chunkText.trim().length === 0
-    ) {
-      Logger.warn(
-        "ChatController",
-        "Skipping empty/invalid chunk ${chunkIndex}:",
-        chunkText,
-      );
-      return;
-    }
-
-    Logger.log(
-      "ChatController",
-      `Generating TTS for chunk ${chunkIndex}: "${chunkText.substring(0, 100)}..." (type: ${typeof chunkText}, length: ${chunkText.length})`,
-    );
-
-    if (ttsService.isStopped) {
-      return;
-    }
-
-    try {
-      const result = await ttsService.generateSpeech(chunkText, true);
-
-      // Check again after async operation
-      if (abortController.signal.aborted || !result || !result.audio) {
-        if (abortController.signal.aborted) {
-          Logger.log(
-            "ChatController",
-            "TTS generation aborted after speech generation",
-          );
-        } else {
-          Logger.warn(
-            "ChatController",
-            `TTS generation returned null for chunk ${chunkIndex}`,
-          );
-        }
-        return;
-      }
-
-      const { audio, bvmdUrl } = result;
-
-      if (ttsService.isStopped || abortController.signal.aborted) {
-        return;
-      }
-
-      const audioBlob =
-        audio instanceof Blob
-          ? audio
-          : new Blob([audio], { type: "audio/mp3" });
-      if (
-        await chatSession.queueSpeech(
-          chunkText,
-          audioBlob,
-          bvmdUrl,
-          autoTTSSessionId,
-        )
-      )
-        return;
-      const audioUrl = URL.createObjectURL(audioBlob);
-
-      ttsService.queueAudio(chunkText, audioUrl, bvmdUrl, autoTTSSessionId);
-    } catch (ttsError) {
-      Logger.warn(
-        "ChatController",
-        "TTS generation failed for chunk ${chunkIndex}:",
-        ttsError,
-      );
-    }
-  };
-
-  /**
-   * Generates next chunk if queue has space.
-   */
-  const tryGenerateNextChunk = async () => {
-    // Check if aborted before generating
-    if (abortController.signal.aborted) {
-      Logger.log("ChatController", "TTS chunk generation stopped (aborted)");
-      return;
-    }
-
-    if (isGeneratingChunk) {
-      return;
-    }
-
-    const queueLength = ttsService.getQueueLength();
-
-    if (
-      queueLength < MAX_QUEUED_AUDIO &&
-      nextChunkToGenerate < allChunks.length
-    ) {
-      isGeneratingChunk = true;
-      await generateTTSChunk(nextChunkToGenerate++);
-      isGeneratingChunk = false;
-
-      // Check if aborted before scheduling next
-      if (
-        !abortController.signal.aborted &&
-        nextChunkToGenerate < allChunks.length
-      ) {
-        setTimeout(() => tryGenerateNextChunk(), 0);
-      }
-    }
-  };
-
-  const handleAudioFinished = () => {
-    // Only continue generating if not aborted
-    if (!abortController.signal.aborted) {
-      tryGenerateNextChunk();
-    } else {
-      Logger.log(
-        "ChatController",
-        "Audio finished but generation aborted, not generating next chunk",
-      );
-    }
-  };
-  ttsService.addEventListener("audioFinished", handleAudioFinished);
-  try {
-    const result = await aiService.sendMessage(
-      messages as AIMessage[],
-      async (chunk: string) => {
-        if (abortController.signal.aborted) {
-          Logger.log(
-            "ChatController",
-            "Streaming callback aborted, ignoring chunk",
-          );
-          return;
-        }
-
-        // Add chunk to raw response
-        fullResponseRaw += chunk;
-
-        // Remove all <think>...</think> blocks (including incomplete ones at the end)
-        // This regex handles complete think blocks
-        let displayResponse = fullResponseRaw.replace(
-          /<think>[\s\S]*?<\/think>/g,
-          "",
-        );
-
-        // Remove incomplete opening <think> tag at the end (if chunk ended mid-tag)
-        displayResponse = displayResponse.replace(/<think>.*$/s, "");
-
-        // Remove leading newlines/whitespace from the response
-        displayResponse = displayResponse.replace(/^\s+/, "");
-
-        // Update fullResponse with filtered content
-        fullResponse = displayResponse;
-
-        // Get only the new content since last update for TTS
-        const newContent = displayResponse.slice(previousDisplayLength);
-        textBuffer += newContent;
-        previousDisplayLength = displayResponse.length;
-
-        if (chatService.getLastMessage()?.role === "assistant") {
-          Logger.log("ChatController", "Updating existing assistant message");
-          chatService.updateLastMessage(fullResponse);
-        } else {
-          Logger.log(
-            "ChatController",
-            "Adding new assistant message (no existing one found!)",
-          );
-          chatService.addMessage("assistant", fullResponse);
-        }
-        publishDraft(chatService, setChatMessages);
-
-        if (
-          !ttsEnabled &&
-          !hasSwitchedToSpeaking &&
-          fullResponse.length > 10 &&
-          canUseAssistant()
-        ) {
-          await triggerAssistantAction("speakWithoutAudio");
-          hasSwitchedToSpeaking = true;
-        }
-
-        if (ttsEnabled) {
-          const sentenceEnd = /[.!?:]\s|[.!?:]\n|\n/.exec(textBuffer);
-
-          if (sentenceEnd) {
-            const chunkToSpeak = textBuffer
-              .substring(0, sentenceEnd.index + sentenceEnd[0].length)
-              .trim();
-            textBuffer = textBuffer.substring(
-              sentenceEnd.index + sentenceEnd[0].length,
-            );
-
-            if (
-              chunkToSpeak &&
-              chunkToSpeak.length >= 3 &&
-              chunkToSpeak.trim().length >= 3
-            ) {
-              allChunks.push(chunkToSpeak);
-
-              if (
-                !isGeneratingChunk &&
-                ttsService.getQueueLength() < MAX_QUEUED_AUDIO
-              ) {
-                tryGenerateNextChunk();
-              }
-            }
-          }
-        }
-      },
-      { onReasoning: (chunk: string) => applyThinkingDelta(chunk) },
-    );
-
-    flushThinkingDelta();
-    if (!generation.isCurrent() || abortController.signal.aborted) {
-      ttsService.removeEventListener("audioFinished", handleAudioFinished);
-      return { success: false, cancelled: true };
-    }
-    if (result.cancelled) {
-      Logger.log("ChatController", "Generation cancelled by user");
-      ttsService.stopPlayback();
-      ttsService.removeEventListener("audioFinished", handleAudioFinished);
-      if (canUseAssistant()) {
-        await idleAssistant();
-      }
-      streamAbortControllerRef.current = null;
-      setIsProcessing(false);
-      return { success: false, cancelled: true };
-    }
-
-    if (!result.success) {
-      const errorMessage =
-        getErrorMessage(result.error) || "Unknown error occurred";
-      Logger.error("ChatController", "AI error:", result.error);
-
-      // Add error message to chat
-      chatService.addMessage("assistant", `Error: ${errorMessage}`);
-      chatService.setResponseState("failed");
-      setChatMessages(toChatMessageItems(chatService.getMessages()));
-
-      // Clean up TTS and event listeners
-      ttsService.stopPlayback();
-      ttsService.removeEventListener("audioFinished", handleAudioFinished);
-
-      // Reset assistant animation
-      if (canUseAssistant()) {
-        await idleAssistant();
-      }
-
-      streamAbortControllerRef.current = null;
-      setIsProcessing(false);
-      return { success: false, error: errorMessage };
-    }
-
-    chatService.setResponseState("complete");
-    const usage = readContextUsage(result.contextUsage);
-    if (usage) {
-      chatService.setLastContextUsage(usage);
-      setChatMessages(toChatMessageItems(chatService.getMessages()));
-    }
-
-    if (ttsEnabled && textBuffer.trim().length > 0) {
-      const finalChunk = textBuffer.trim();
-      allChunks.push(finalChunk);
-      tryGenerateNextChunk();
-    }
-
-    if (ttsEnabled && allChunks.length > 0) {
-      // Wait for all chunks to be generated, but abort if cancelled
-      while (
-        (nextChunkToGenerate < allChunks.length || isGeneratingChunk) &&
-        !abortController.signal.aborted
-      ) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-
-      if (abortController.signal.aborted) {
-        Logger.log(
-          "ChatController",
-          "TTS chunk generation aborted while waiting for completion",
-        );
-      } else {
-        // The normal text-chat path must explicitly close its TTS session.
-        // Without this, the final short clip leaves the animation bridge
-        // waiting forever because TTSService intentionally withholds
-        // `audioEnd` until every generated chunk is marked complete.
-        ttsService.markSessionComplete(autoTTSSessionId);
-        chatSession.completeSpeech(autoTTSSessionId);
-        Logger.log(
-          "ChatController",
-          `[TTS] Session ${autoTTSSessionId} marked complete`,
-        );
-      }
-    }
-
-    ttsService.removeEventListener("audioFinished", handleAudioFinished);
-
-    // Clear abort controller on successful completion
-    streamAbortControllerRef.current = null;
-
-    return { success: true, fullResponse };
-  } finally {
-    ttsService.removeEventListener("audioFinished", handleAudioFinished);
-    if (streamAbortControllerRef.current === abortController)
-      streamAbortControllerRef.current = null;
-    if (generation.isCurrent() && abortController.signal.aborted)
-      setIsProcessing(false);
-  }
 }
 
 type ConversationState =
@@ -665,598 +196,295 @@ export const getSystemPromptFromConfig = (
   return PromptConfig.systemPrompts.default.prompt;
 };
 
-export async function streamVoiceChatResponse({
-  chatSession,
-  chatService,
-  streamAbortControllerRef,
-  aiService,
-  ttsService,
-  storageService,
-  documentInteractionService,
-  getSystemPromptFromConfig,
-  canUseAssistant,
-  triggerAssistantAction,
-  idleAssistant,
-  setChatMessages,
-  setIsProcessing,
-  getErrorMessage,
-  voiceConversationService,
-  setAssistantState,
-}: VoiceChatResponseDependencies) {
-  const generation = chatSession.generation();
-  const abortController = new AbortController();
-  streamAbortControllerRef.current = abortController;
-  generation.signal.addEventListener("abort", () => abortController.abort(), {
-    once: true,
-  });
+type TurnDependencies = ChatResponseDependencies & {
+  setAssistantState: (state: string) => Promise<void>;
+  voiceConversationService?: VoiceConversationServiceLike;
+};
 
-  setIsProcessing(true);
-
-  if (!aiService.isConfigured()) {
-    chatService.addMessage(
-      "assistant",
-      "Error: AI not configured. Please configure in Control Panel.",
-    );
-    setChatMessages(toChatMessageItems(chatService.getMessages()));
-    streamAbortControllerRef.current = null;
-    setIsProcessing(false);
-    voiceConversationService.changeState(ConversationStates.LISTENING);
-    return;
+async function prepareMessages(deps: TurnDependencies, signal: AbortSignal) {
+  const { chatService, storageService, aiService, documentInteractionService } =
+    deps;
+  const config = await storageService.configLoad("aiConfig", DefaultAIConfig);
+  signal.throwIfAborted();
+  const messages = chatService.getFormattedMessages(
+    deps.getSystemPromptFromConfig(config),
+  );
+  const last = messages.at(-1);
+  if (
+    !isAndroid &&
+    !isDesktop &&
+    last?.role === "user" &&
+    last.content &&
+    !last.images?.length &&
+    !last.audios?.length
+  ) {
+    try {
+      const context = await documentInteractionService.getContextForQuery(
+        last.content,
+        (input, stream, options) =>
+          aiService.sendMessage(input, stream, options, signal),
+        signal,
+      );
+      if (context) last.content = context + last.content;
+    } catch (error) {
+      signal.throwIfAborted();
+      Logger.warn("ChatResponse", "Page context unavailable", error);
+    }
   }
+  return messages as AIMessage[];
+}
 
-  Logger.log("ChatController", "[Voice] Checking assistant ready state:", {
-    isReady: canUseAssistant(),
-  });
-
-  if (canUseAssistant()) {
-    Logger.log(
-      "ChatController",
-      "[Voice] Starting BUSY state (thinking animation)",
-    );
-    await setAssistantState("BUSY");
-    Logger.log("ChatController", "[Voice] BUSY state set successfully");
-  } else {
-    Logger.warn(
-      "ChatController",
-      "[Voice] Assistant not ready, skipping BUSY state",
-    );
-  }
-
-  let voiceAIConfig = DefaultAIConfig;
-  let voiceTTSConfig = DefaultTTSConfig;
+async function startSpeech(
+  deps: TurnDependencies,
+  turn: GenerationContext,
+  voice: boolean,
+) {
+  const { ttsService, storageService } = deps;
   try {
-    voiceAIConfig = await storageService.configLoad(
-      "aiConfig",
-      DefaultAIConfig,
-    );
-    voiceTTSConfig = await storageService.configLoad(
+    const config = await storageService.configLoad(
       "ttsConfig",
       DefaultTTSConfig,
     );
-  } catch (error) {
-    Logger.error(
-      "ChatController",
-      "Failed to load configs in handleVoiceAIResponse:",
-      error,
-    );
-  }
-
-  const systemPrompt = getSystemPromptFromConfig(voiceAIConfig);
-  if (!generation.isCurrent()) return;
-  const ttsEnabled = voiceTTSConfig.enabled && ttsService.isConfigured();
-
-  const messages = chatService.getFormattedMessages(systemPrompt);
-
-  const lastUserMessage = chatService.getLastUserMessage();
-  const hasAttachments =
-    lastUserMessage &&
-    ((lastUserMessage.images && lastUserMessage.images.length > 0) ||
-      (lastUserMessage.audios && lastUserMessage.audios.length > 0));
-
-  if (
-    lastUserMessage &&
-    lastUserMessage.content &&
-    !hasAttachments &&
-    !isAndroid &&
-    !isDesktop
-  ) {
-    if (abortController.signal.aborted) {
-      Logger.log(
-        "ChatController",
-        "[Voice] Document interaction cancelled before starting",
-      );
-      streamAbortControllerRef.current = null;
-      return;
-    }
-
-    try {
-      const aiSendMessage = async (
-        aiMessages: AIMessage[],
-        onStream?: (chunk: string) => void | Promise<void>,
-        options?: unknown,
-      ): Promise<AIResult> => {
-        return await aiService.sendMessage(aiMessages, onStream, options);
-      };
-
-      const pageContext = await documentInteractionService.getContextForQuery(
-        lastUserMessage.content,
-        aiSendMessage,
-        abortController.signal,
-      );
-
-      if (abortController.signal.aborted) {
-        Logger.log(
-          "ChatController",
-          "[Voice] Stream cancelled after document interaction",
-        );
-        streamAbortControllerRef.current = null;
-        return;
-      }
-
-      if (pageContext) {
-        Logger.log(
-          "ChatController",
-          "[Voice] Injecting page context into AI prompt",
-        );
-        const lastMessage = messages[messages.length - 1];
-        if (lastMessage && lastMessage.role === "user") {
-          lastMessage.content = pageContext + lastMessage.content;
-        }
-      }
-    } catch (error) {
-      Logger.warn(
-        "ChatController",
-        "[Voice] Failed to extract page context:",
-        error,
-      );
-    }
-  } else if (hasAttachments) {
-    Logger.log(
-      "ChatController",
-      "[Voice] Skipping document interaction - user has attachments (images/audios)",
-    );
-  }
-
-  if (ttsEnabled) {
-    ttsService.resumePlayback();
-  }
-
-  let fullResponse = "";
-  let fullResponseRaw = "";
-  let fullThinking = "";
-  let previousDisplayLength = 0;
-  let hasSwitchedToSpeaking = false;
-  let textBuffer = "";
-  const allChunks: string[] = [];
-  let nextChunkToGenerate = 0;
-  const MAX_QUEUED_AUDIO = 3;
-  let isGeneratingChunk = false;
-
-  let thinkingFramePending = false;
-  const flushThinkingDelta = () => {
-    if (!thinkingFramePending) return;
-    thinkingFramePending = false;
-    if (!generation.isCurrent() || abortController.signal.aborted) return;
-    if (chatService.getLastMessage()?.role === "assistant") {
-      chatService.updateLastMessage(fullResponse, fullThinking);
-    } else {
-      chatService.addMessage(
-        "assistant",
-        fullResponse,
-        null,
-        null,
-        fullThinking,
-      );
-    }
-    publishDraft(chatService, setChatMessages);
-  };
-  const applyThinkingDelta = (thinkingChunk: string) => {
-    if (!generation.isCurrent() || abortController.signal.aborted) return;
-    fullThinking += thinkingChunk;
-    if (thinkingFramePending) return;
-    thinkingFramePending = true;
-    requestAnimationFrame(flushThinkingDelta);
-  };
-
-  const voiceTTSSessionId = `voice_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-
-  const generateTTSChunk = async (chunkIndex: number) => {
-    if (abortController.signal.aborted || chunkIndex >= allChunks.length)
-      return;
-
-    const chunkText = allChunks[chunkIndex];
-    if (!chunkText) {
-      return;
-    }
-
-    try {
-      const queueLength = ttsService.getQueueLength();
-      Logger.log(
-        "ChatController",
-        `[Voice] Generating TTS+lip sync chunk ${chunkIndex}: "${chunkText.substring(0, 50)}..." (queue: ${queueLength})`,
-      );
-
-      const result = await ttsService.generateSpeech(chunkText, true);
-
-      if (abortController.signal.aborted || !result || !result.audio) {
-        Logger.warn(
-          "ChatController",
-          `[Voice] TTS generation returned null for chunk ${chunkIndex}`,
-        );
-        return;
-      }
-
-      const { audio, bvmdUrl } = result;
-
-      const audioBlob =
-        audio instanceof Blob
-          ? audio
-          : new Blob([audio], { type: "audio/mp3" });
-      const audioUrl = URL.createObjectURL(audioBlob);
-
-      ttsService.queueAudio(chunkText, audioUrl, bvmdUrl, voiceTTSSessionId);
-
-      Logger.log(
-        "ChatController",
-        `[Voice] TTS chunk ${chunkIndex} queued${bvmdUrl ? " with lip sync" : ""} (queue now: ${ttsService.getQueueLength()})`,
-      );
-    } catch (error) {
-      Logger.error(
-        "ChatController",
-        "[Voice] TTS chunk ${chunkIndex} failed:",
-        error,
-      );
-    }
-  };
-
-  const tryGenerateNextChunk = async () => {
-    if (abortController.signal.aborted || isGeneratingChunk) {
-      return;
-    }
-
-    const queueLength = ttsService.getQueueLength();
+    if (!config.enabled || !turn.isCurrent()) return;
+    await ttsService.ensureConfigured?.();
     if (
-      queueLength < MAX_QUEUED_AUDIO &&
-      nextChunkToGenerate < allChunks.length
-    ) {
-      isGeneratingChunk = true;
-      await generateTTSChunk(nextChunkToGenerate++);
-      isGeneratingChunk = false;
-
-      tryGenerateNextChunk();
-    }
-  };
-
-  const handleAudioFinished = () => {
-    tryGenerateNextChunk();
-  };
-  ttsService.addEventListener("audioFinished", handleAudioFinished);
-
-  if (ttsEnabled) {
-    Logger.log(
-      "ChatController",
-      `[Voice] Starting TTS session ${voiceTTSSessionId} (not marking complete until LLM done)`,
-    );
-  }
-
-  const result = await aiService.sendMessage(
-    messages as AIMessage[],
-    async (chunk: string) => {
-      if (abortController.signal.aborted) {
-        Logger.log(
-          "ChatController",
-          "[Voice] Streaming callback aborted, ignoring chunk",
-        );
-        return;
-      }
-
-      fullResponseRaw += chunk;
-
-      let displayResponse = fullResponseRaw.replace(
-        /<think>[\s\S]*?<\/think>/g,
-        "",
-      );
-      displayResponse = displayResponse.replace(/<think>.*$/s, "");
-      displayResponse = displayResponse.replace(/^\s+/, "");
-
-      fullResponse = displayResponse;
-
-      const newContent = displayResponse.slice(previousDisplayLength);
-      textBuffer += newContent;
-      previousDisplayLength = displayResponse.length;
-
-      if (chatService.getLastMessage()?.role === "assistant") {
-        chatService.updateLastMessage(fullResponse);
-      } else {
-        chatService.addMessage("assistant", fullResponse);
-      }
-      publishDraft(chatService, setChatMessages);
-
-      if (
-        !ttsEnabled &&
-        !hasSwitchedToSpeaking &&
-        fullResponse.length > 10 &&
-        canUseAssistant()
-      ) {
-        Logger.log(
-          "ChatController",
-          "[Voice] Starting speaking animation (no TTS)",
-        );
-        await triggerAssistantAction("speakWithoutAudio");
-        hasSwitchedToSpeaking = true;
-      }
-
-      if (ttsEnabled) {
-        const sentenceEnd = /[.!?:]\s|[.!?:]\n|\n/.exec(textBuffer);
-
-        if (sentenceEnd) {
-          const chunkToSpeak = textBuffer
-            .substring(0, sentenceEnd.index + sentenceEnd[0].length)
-            .trim();
-          textBuffer = textBuffer.substring(
-            sentenceEnd.index + sentenceEnd[0].length,
-          );
-
-          if (
-            chunkToSpeak &&
-            chunkToSpeak.length >= 3 &&
-            chunkToSpeak.trim().length >= 3
-          ) {
-            allChunks.push(chunkToSpeak);
-            tryGenerateNextChunk();
-          }
-        }
-      }
-    },
-    { onReasoning: (chunk: string) => applyThinkingDelta(chunk) },
-  );
-
-  flushThinkingDelta();
-  if (!generation.isCurrent()) {
-    ttsService.removeEventListener("audioFinished", handleAudioFinished);
-    return;
-  }
-  if (result.cancelled) {
-    Logger.log("ChatController", "Voice generation cancelled by user");
-    voiceConversationService.changeState(ConversationStates.LISTENING);
-    if (canUseAssistant()) {
-      await idleAssistant();
-    }
-    streamAbortControllerRef.current = null;
-    setIsProcessing(false);
-    return;
-  }
-
-  if (!result.success) {
-    Logger.error("ChatController", "Voice AI error:", result.error);
-    const voiceErrorMessage = getErrorMessage(result.error);
-    chatService.addMessage("assistant", `Error: ${voiceErrorMessage}`);
-    chatService.setResponseState("failed");
-    setChatMessages(toChatMessageItems(chatService.getMessages()));
-    voiceConversationService.changeState(ConversationStates.LISTENING);
-    if (canUseAssistant()) {
-      await idleAssistant();
-    }
-    streamAbortControllerRef.current = null;
-    setIsProcessing(false);
-    return;
-  }
-
-  chatService.setResponseState("complete");
-  const usage = readContextUsage(result.contextUsage);
-  if (usage) {
-    chatService.setLastContextUsage(usage);
-    setChatMessages(toChatMessageItems(chatService.getMessages()));
-  }
-  Logger.log("ChatController", "[Voice] AI response complete:", fullResponse);
-
-  if (ttsEnabled && textBuffer.trim().length > 0) {
-    const finalChunk = textBuffer.trim();
-    allChunks.push(finalChunk);
-    tryGenerateNextChunk();
-  }
-
-  if (ttsEnabled && allChunks.length > 0) {
-    voiceConversationService.changeState(ConversationStates.GENERATING_VOICE);
-    Logger.log(
-      "ChatController",
-      `[Voice] Transitioning to GENERATING_VOICE state (${allChunks.length} TTS chunks to generate)`,
-    );
-
+      !turn.isCurrent() ||
+      !(await ttsService.isConfigured()) ||
+      !turn.isCurrent()
+    )
+      return;
+    await ttsService.resumePlayback();
+    if (!turn.isCurrent()) return;
     ttsService.resetSessionFlags();
-
-    Logger.log(
-      "ChatController",
-      `[Voice] Waiting for ${allChunks.length} TTS chunks to generate and queue...`,
+    return new ReplySpeech(
+      deps.speechOutput,
+      (voice ? "voice_" : "auto_") + turn.id,
+      turn.signal,
     );
-
-    while (
-      !abortController.signal.aborted &&
-      (nextChunkToGenerate < allChunks.length || isGeneratingChunk)
-    ) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-
-    Logger.log("ChatController", "[Voice] All TTS chunks generated and queued");
-
-    if (!generation.isCurrent() || abortController.signal.aborted) return;
-    ttsService.markSessionComplete(voiceTTSSessionId);
-    Logger.log(
-      "ChatController",
-      `[Voice] Session ${voiceTTSSessionId} marked complete`,
-    );
-  } else {
-    Logger.warn(
-      "ChatController",
-      "[Voice] No TTS generated, returning to listening",
-    );
-    voiceConversationService.changeState(ConversationStates.LISTENING);
+  } catch (error) {
+    if (turn.isCurrent())
+      Logger.warn("ChatResponse", "Speech unavailable", error);
+    return;
   }
-
-  ttsService.removeEventListener("audioFinished", handleAudioFinished);
-
-  streamAbortControllerRef.current = null;
-  setIsProcessing(false);
 }
 
-type VoiceChatResponseDependencies = ChatResponseDependencies & {
-  voiceConversationService: VoiceConversationServiceLike;
-  setAssistantState: (state: string) => Promise<void>;
-};
+async function generate(deps: TurnDependencies, kind: GenerationKind) {
+  const {
+    chatSession,
+    chatService,
+    aiService,
+    ttsService,
+    setChatMessages,
+    setIsProcessing,
+  } = deps;
+  const { signal } = chatSession.generation();
+  const voice = kind === "voice" ? deps.voiceConversationService : undefined;
+  const listen = () => {
+    if (!signal.aborted && voice?.isConversationActive())
+      voice.changeState(ConversationStates.LISTENING);
+  };
+  setIsProcessing(true);
+  let speech: ReplySpeech | undefined;
+  let playing = false;
+  try {
+    await runGeneration(
+      chatService,
+      kind,
+      signal,
+      (phase) => chatSession.checkpoint(phase),
+      async (turn) => {
+        let content = "";
+        let thinking = "";
+        let replyId: string | undefined;
+        let speaking = false;
+        let scheduled = false;
+        const splitter = new ThinkStreamSplitter();
+        const publish = () => {
+          if (!turn.isCurrent() || (!thinking && !content)) return;
+          if (!replyId)
+            replyId = chatService.addMessage(
+              "assistant",
+              content,
+              null,
+              null,
+              thinking,
+            );
+          else chatService.updateLastMessage(content, thinking);
+          publishDraft(chatService, setChatMessages);
+          turn.draftChanged();
+        };
+        const push = (text: string) => {
+          if (!turn.isCurrent() || !text) return;
+          const delta = content ? text : text.trimStart();
+          if (!delta) return;
+          content += delta;
+          publish();
+          speech?.push(delta);
+          if (
+            !speech &&
+            !speaking &&
+            content.length > 10 &&
+            deps.canUseAssistant()
+          ) {
+            speaking = true;
+            void deps
+              .triggerAssistantAction("speakWithoutAudio")
+              .catch((error) =>
+                Logger.warn("ChatResponse", "Animation unavailable", error),
+              );
+          }
+        };
+        const reason = (chunk: string) => {
+          if (!turn.isCurrent()) return;
+          thinking += chunk;
+          if (scheduled) return;
+          scheduled = true;
+          queueMicrotask(() => {
+            if (scheduled) publish();
+            scheduled = false;
+          });
+        };
 
-export async function sendVoiceChatMessage(
-  dependencies: VoiceChatResponseDependencies & {
-    appStore: import("../../stores/createAppStore").AppStore;
-    historyService: ChatHistoryWriter;
-  },
-  text: string,
-  images: string[] | null,
-): Promise<void> {
-  dependencies.chatSession.beginVoice();
-  dependencies.aiService.abortRequest();
-  const state = dependencies.appStore.getState();
-  if (!state.currentChatId)
-    state.setCurrentChatId(dependencies.historyService.generateChatId());
-  dependencies.chatService.addMessage("user", text, images, null);
-  state.setChatMessages(
-    toChatMessageItems(dependencies.chatService.getMessages()),
-  );
-  await streamVoiceChatResponse(dependencies);
+        let result: AIResult;
+        try {
+          await aiService.ensureConfigured?.();
+          if (!turn.isCurrent()) return;
+          if (!(await aiService.isConfigured()))
+            throw Error(
+              "AI not configured. Please configure in Control Panel.",
+            );
+          if (!turn.isCurrent()) return;
+          if (deps.canUseAssistant())
+            void deps
+              .setAssistantState("BUSY")
+              .catch((error) =>
+                Logger.warn("ChatResponse", "Assistant unavailable", error),
+              );
+          const messages = await prepareMessages(deps, signal);
+          if (!turn.isCurrent()) return;
+          speech = await startSpeech(deps, turn, !!voice);
+          if (!turn.isCurrent()) return;
+          result = await aiService.sendMessage(
+            messages,
+            (chunk) => {
+              if (turn.isCurrent()) push(splitter.push(chunk).content);
+            },
+            { onReasoning: reason },
+            signal,
+          );
+          if (!turn.isCurrent()) return;
+          scheduled = false;
+          push(splitter.finish().content);
+          if (
+            result.success &&
+            !result.cancelled &&
+            !content &&
+            result.response
+          )
+            push(stripThinking(result.response));
+          if (result.success && !result.cancelled && !content.trim())
+            throw Error("The provider returned an empty reply.");
+        } catch (error) {
+          if (!turn.isCurrent()) return;
+          result = { success: false, error };
+        }
+        if (!turn.isCurrent()) return;
+        if (result.cancelled || !result.success) {
+          speech?.dispose();
+          ttsService.stopPlayback();
+          if (!result.cancelled) {
+            chatService.finishDraft("failed");
+            const message =
+              deps.getErrorMessage(result.error) ||
+              "The provider failed to reply.";
+            chatService.addMessage("assistant", "Error: " + message);
+            chatService.setResponseState("failed");
+            setChatMessages(toChatMessageItems(chatService.getMessages()));
+          }
+          await turn.settle(result.cancelled ? "cancelled" : "failed");
+          if (!signal.aborted && deps.canUseAssistant())
+            await deps.idleAssistant();
+          return;
+        }
+        const usage = readContextUsage(result.contextUsage);
+        if (usage) chatService.setLastContextUsage(usage);
+        if (thinking || usage) {
+          chatService.updateLastMessage(content, thinking);
+          publishDraft(chatService, setChatMessages);
+        }
+        // Commit the final text and usage before draining optional speech.
+        await turn.settle("completed");
+        if (signal.aborted || !speech) return;
+        if (
+          voice?.isConversationActive() &&
+          voice.getState() !== ConversationStates.SPEAKING
+        )
+          voice.changeState(ConversationStates.GENERATING_VOICE);
+        playing = await speech.finish();
+      },
+    );
+  } finally {
+    speech?.dispose();
+    if (!signal.aborted) {
+      setIsProcessing(false);
+      if (!playing) listen();
+    }
+  }
 }
 
 interface ChatHistoryWriter {
   generateChatId: () => string;
 }
+type SendDependencies = TurnDependencies & {
+  appStore: import("../../stores/createAppStore").AppStore;
+  historyService: ChatHistoryWriter;
+};
 
-export async function sendChatMessage(
-  dependencies: ChatResponseDependencies & {
-    appStore: import("../../stores/createAppStore").AppStore;
-    historyService: ChatHistoryWriter;
-    setAssistantState: (state: string) => Promise<void>;
-  },
-  message: string,
-  images: string[] | null = null,
-  audios: string[] | null = null,
-): Promise<void> {
+export async function executeGeneration(
+  dependencies: SendDependencies,
+  command: GenerationCommand,
+) {
+  const kind =
+    command.type === "send" ? (command.input ?? "text") : command.type;
   const {
     chatSession,
     chatService,
-    streamAbortControllerRef,
     aiService,
     ttsService,
-    canUseAssistant,
-    setAssistantState,
     appStore,
     historyService,
     setChatMessages,
-    setIsProcessing,
   } = dependencies;
-  const { setCurrentChatId, setIsChatContainerVisible } = appStore.getState();
   const generation = chatSession.generation();
-  const initialState = appStore.getState();
-  const chatId = initialState.currentChatId ?? historyService.generateChatId();
-  if (!initialState.currentChatId) setCurrentChatId(chatId);
-  setIsChatContainerVisible(true);
-  const attachmentInfo = [];
-  if (images && images.length > 0)
-    attachmentInfo.push(`${images.length} image(s)`);
-  if (audios && audios.length > 0)
-    attachmentInfo.push(`${audios.length} audio(s)`);
-  const attachmentStr =
-    attachmentInfo.length > 0 ? ` with ${attachmentInfo.join(" and ")}` : "";
-  Logger.log("ChatController", "Message sent", attachmentStr);
-
-  // Cancel any ongoing stream (including document interaction)
-  if (streamAbortControllerRef.current) {
-    Logger.log(
-      "ChatController",
-      "Aborting ongoing stream (including document interaction)",
-    );
-    streamAbortControllerRef.current.abort();
-    streamAbortControllerRef.current = null;
-  }
-
-  // Also abort AI generation if it's running
-  if (aiService.isGenerating()) {
-    Logger.log("ChatController", "Aborting ongoing AI generation");
-    aiService.abortRequest();
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-
+  if (aiService.isGenerating() || kind === "voice")
+    await aiService.abortRequest();
   if (!generation.isCurrent()) return;
-
-  chatService.addMessage("user", message, images, audios);
+  const state = appStore.getState();
+  if (!state.currentChatId)
+    state.setCurrentChatId(historyService.generateChatId());
+  if (kind === "text") state.setIsChatContainerVisible(true);
+  ttsService.stopPlayback();
+  switch (command.type) {
+    case "send":
+      chatService.addMessage(
+        "user",
+        command.text,
+        command.images ?? null,
+        command.audios ?? null,
+      );
+      break;
+    case "edit":
+      chatService.editMessage(
+        command.messageId,
+        command.text,
+        command.images ?? null,
+        command.audios ?? null,
+      );
+      break;
+    case "regenerate":
+      chatService.createRegenerationBranch(command.messageId);
+      break;
+  }
   setChatMessages(toChatMessageItems(chatService.getMessages()));
-
-  setIsProcessing(true);
-
-  ttsService.stopPlayback();
-
-  if (!aiService.isConfigured()) {
-    chatService.addMessage(
-      "assistant",
-      "Error: AI not configured. Please configure in Control Panel.",
-    );
-    chatService.setResponseState("failed");
-    setChatMessages(toChatMessageItems(chatService.getMessages()));
-    setIsProcessing(false);
-    return;
-  }
-
-  Logger.log("ChatController", "Checking assistant ready state:", {
-    isReady: canUseAssistant(),
-  });
-
-  if (canUseAssistant()) {
-    Logger.log("ChatController", "Starting BUSY state (thinking animation)");
-    await setAssistantState("BUSY");
-    Logger.log("ChatController", "BUSY state set successfully");
-  } else {
-    Logger.warn("ChatController", "Assistant not ready, skipping BUSY state");
-  }
-
-  if (!generation.isCurrent()) return;
-
-  const result = await streamChatResponse(dependencies);
-
-  if (!result.success || !generation.isCurrent()) {
-    return;
-  }
-
-  setIsProcessing(false);
-
-  try {
-    await appStore.getState().saveCurrentChat();
-  } catch (error) {
-    Logger.error("ChatController", "Failed to auto-save chat:", error);
-  }
-}
-
-export async function regenerateChatResponse(
-  dependencies: ChatResponseDependencies & {
-    setAssistantState: (state: string) => Promise<void>;
-  },
-): Promise<void> {
-  const {
-    chatSession,
-    setIsProcessing,
-    ttsService,
-    canUseAssistant,
-    setAssistantState,
-  } = dependencies;
-  const generation = chatSession.generation();
-  Logger.log("ChatController", "Regenerating with streaming");
-
-  setIsProcessing(true);
-  ttsService.stopPlayback();
-
-  if (canUseAssistant()) {
-    await setAssistantState("BUSY");
-  }
-
-  if (!generation.isCurrent()) return;
-
-  await streamChatResponse(dependencies);
-
-  if (generation.isCurrent()) setIsProcessing(false);
+  await generate(dependencies, kind);
 }

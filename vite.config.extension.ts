@@ -1,9 +1,9 @@
-import { excludeStageAssetsPlugin } from "./tools/vite-plugins/stage-assets-scope-plugin";
 /**
  * Vite Configuration for Chrome Extension Build
  * Creates separate bundles for background, content, and offscreen scripts
  */
 
+import { excludeStageAssetsPlugin } from "./tools/vite-plugins/stage-assets-scope-plugin";
 import { defineConfig } from "vite";
 import tailwindcss from "@tailwindcss/vite";
 import { resolve } from "path";

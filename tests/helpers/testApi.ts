@@ -36,6 +36,8 @@ export interface SeedChatHistoryEntry {
 }
 
 export interface TestChatMessage {
+  generations?: { id: string; status: string }[];
+  responseState?: string;
   id: string;
   role: "system" | "user" | "assistant";
   content: string;
@@ -235,28 +237,41 @@ export const seedSetupWizardStateInPlace = async (
 };
 
 export const openChatPanel = async (page: Page): Promise<void> => {
-  const settingsToggleButton = page.getByTestId("settings-toggle-button");
-  if (await settingsToggleButton.isVisible()) {
-    return;
-  }
-
+  const controls = page
+    .getByTestId("settings-toggle-button")
+    .or(page.getByTestId("chat-panel-options"))
+    .or(page.getByTestId("chat-input-textarea"))
+    .filter({ visible: true })
+    .first();
+  if (await controls.isVisible()) return;
   await waitForChatButton(page);
-  await page.getByTestId("chat-button").click();
-  await expect(settingsToggleButton).toBeVisible({
+  const chat = page.getByTestId("chat-button");
+  if ((await chat.getAttribute("aria-label")) === "Open chat")
+    await chat.click();
+  await expect(controls).toBeVisible({
     timeout: PANEL_OPEN_TIMEOUT_MS,
   });
 };
 
 export const openHistoryPanel = async (page: Page): Promise<void> => {
-  await openChatPanel(page);
-  await page.getByRole("button", { name: "Chat history" }).click();
-  await expect(page.getByRole("heading", { name: "Chat History" })).toBeVisible(
-    { timeout: PANEL_OPEN_TIMEOUT_MS },
-  );
+  await waitForChatButton(page);
+  const history = page.getByRole("button", { name: "Chat history" });
+  const dock = page.getByTestId("dock-chat-controls");
+  if ((await dock.isVisible()) && !(await history.isVisible())) {
+    if (await page.getByTestId("chat-input-textarea").isVisible())
+      await page.getByTestId("chat-button").click();
+    await dock.click();
+  } else await openChatPanel(page);
+  await history.click();
+  await expect(page.getByTestId("chat-history-panel")).toBeVisible({
+    timeout: PANEL_OPEN_TIMEOUT_MS,
+  });
 };
 
 export const openSettingsPanel = async (page: Page): Promise<void> => {
   await openChatPanel(page);
+  if (!(await page.getByTestId("settings-toggle-button").isVisible()))
+    await page.getByTestId("chat-panel-options").click();
   await page.getByTestId("settings-toggle-button").click();
   await expect(page.getByTestId("settings-panel")).toBeVisible({
     timeout: PANEL_OPEN_TIMEOUT_MS,

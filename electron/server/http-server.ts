@@ -1836,7 +1836,6 @@ export class LocalAIServer {
 
   async initialize(config: Partial<ServerConfig> = {}) {
     console.log("[Server] Initializing...");
-    console.log("[Server] Received config:", JSON.stringify(config, null, 2));
 
     if (config.llm?.modelPath && !this.config.llm.defaultModelsDir) {
       this.config.llm.defaultModelsDir = path.dirname(config.llm.modelPath);
@@ -1850,6 +1849,7 @@ export class LocalAIServer {
     Object.assign(this.config.stt, config.stt || {});
     Object.assign(this.config.tts, config.tts || {});
     Object.assign(this.config.server, config.server || {});
+    Object.assign(this.config.decision, config.decision || {});
     const configuredPort = Number(this.config.server?.port);
     if (
       Number.isInteger(configuredPort) &&
@@ -1864,10 +1864,6 @@ export class LocalAIServer {
       ? "0.0.0.0"
       : this.config.server?.host || LOOPBACK_HOST;
 
-    console.log(
-      "[Server] Final this.config:",
-      JSON.stringify(this.config, null, 2),
-    );
     console.log("[Server] LLM will be loaded on first request");
     console.log("[Server] STT will be proxied to:", this.config.stt.proxyUrl);
 

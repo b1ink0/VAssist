@@ -6,6 +6,13 @@
  * Extension mode: Message bridge to background worker
  */
 
+import type { FilesNamespace } from "../../storage/StorageManager";
+import type { AttachmentWrite } from "../../storage/sqlite/protocol";
+import {
+  deserializeBlobFields,
+  deserializeBlobFieldMap,
+  serializeBlobFields,
+} from "../../../extension/shared/storageBlobs";
 import { MessageTypes } from "../../../extension/shared/MessageTypes";
 import { getEmbedConfig } from "../../embed/runtimeStore";
 import type { StorageAdapterSelection } from "../../storage/StorageAdapterRegistry";
@@ -16,6 +23,7 @@ type StorageRecord = Record<string, unknown>;
 
 interface StorageManagerLike {
   config: {
+    loadMultiple(keys: string[]): Promise<StorageRecord>;
     save(key: string, value: unknown): Promise<unknown>;
     load(key: string, defaultValue?: unknown): Promise<unknown>;
     exists(key: string): Promise<unknown>;
@@ -41,23 +49,23 @@ interface StorageManagerLike {
     clear(): Promise<unknown>;
   };
   chat: {
-    save(chatId: string, data: unknown): Promise<unknown>;
+    ownsAttachments?: boolean;
+    incrementalChat?: boolean;
+    save(
+      chatId: string,
+      data: unknown,
+      expectedWriteId?: string | null,
+      prefix?: string,
+      changedNodes?: StorageRecord[],
+    ): Promise<unknown>;
+    history?(limit: number, offset: number): Promise<StorageRecord[]>;
     load(chatId: string): Promise<unknown>;
     exists(chatId: string): Promise<unknown>;
     remove(chatId: string): Promise<unknown>;
     getAll(): Promise<unknown>;
     clear(): Promise<unknown>;
   };
-  files: {
-    save(fileId: string, data: unknown, category?: string): Promise<unknown>;
-    load(fileId: string): Promise<unknown>;
-    exists(fileId: string): Promise<unknown>;
-    remove(fileId: string): Promise<unknown>;
-    getAll(): Promise<unknown>;
-    getByCategory(category: string): Promise<unknown>;
-    getMetadataByCategory(category: string): Promise<unknown>;
-    clear(): Promise<unknown>;
-  };
+  files: FilesNamespace;
   data: {
     save(key: string, value: unknown, category?: string): Promise<unknown>;
     load(key: string): Promise<unknown>;
@@ -70,44 +78,6 @@ interface StorageManagerLike {
   getStats?(): Promise<unknown>;
   clearAll?(): Promise<unknown>;
 }
-
-const blobFieldDescriptors = [
-  {
-    field: "data",
-    blobTypeField: "_blobType",
-    defaultType: "application/octet-stream",
-  },
-  {
-    field: "motionData",
-    blobTypeField: "_motionBlobType",
-    defaultType: "application/octet-stream",
-  },
-  {
-    field: "poseData",
-    blobTypeField: "_poseBlobType",
-    defaultType: "application/octet-stream",
-  },
-  {
-    field: "audioData",
-    blobTypeField: "_audioBlobType",
-    defaultType: "audio/mpeg",
-  },
-  {
-    field: "cameraData",
-    blobTypeField: "_cameraBlobType",
-    defaultType: "application/octet-stream",
-  },
-  {
-    field: "modelData",
-    blobTypeField: "_modelBlobType",
-    defaultType: "application/octet-stream",
-  },
-  {
-    field: "stageData",
-    blobTypeField: "_stageBlobType",
-    defaultType: "application/octet-stream",
-  },
-] as const;
 
 let defaultDevStorageManagerPromise: Promise<StorageManagerLike | null> | null =
   null;
@@ -215,67 +185,6 @@ const getCachedDevStorageManagerPromise = (
   return managerPromise;
 };
 
-const deserializeBlobFields = <T>(value: T): T => {
-  if (!isStorageRecord(value)) {
-    return value;
-  }
-
-  const mutableValue = value as StorageRecord;
-
-  for (const descriptor of blobFieldDescriptors) {
-    const binaryValue = mutableValue[descriptor.field];
-    if (!Array.isArray(binaryValue)) {
-      continue;
-    }
-
-    const blobType =
-      (mutableValue[descriptor.blobTypeField] as string | undefined) ??
-      descriptor.defaultType;
-    mutableValue[descriptor.field] = new Blob([new Uint8Array(binaryValue)], {
-      type: blobType,
-    });
-    delete mutableValue[descriptor.blobTypeField];
-  }
-
-  return value;
-};
-
-const deserializeBlobFieldMap = (value: unknown): unknown => {
-  if (!isStorageRecord(value)) {
-    return value;
-  }
-
-  for (const entryValue of Object.values(value)) {
-    if (isStorageRecord(entryValue)) {
-      deserializeBlobFields(entryValue);
-    }
-  }
-
-  return value;
-};
-
-const serializeBlobFields = async (value: unknown): Promise<unknown> => {
-  if (!isStorageRecord(value)) {
-    return value;
-  }
-
-  const serializedValue: StorageRecord = { ...value };
-
-  for (const descriptor of blobFieldDescriptors) {
-    const binaryValue = serializedValue[descriptor.field];
-    if (!(binaryValue instanceof Blob)) {
-      continue;
-    }
-
-    const buffer = await binaryValue.arrayBuffer();
-    serializedValue[descriptor.field] = Array.from(new Uint8Array(buffer));
-    serializedValue[descriptor.blobTypeField] =
-      binaryValue.type || descriptor.defaultType;
-  }
-
-  return serializedValue;
-};
-
 class StorageServiceProxy extends ServiceProxy {
   constructor() {
     super("StorageService");
@@ -318,6 +227,20 @@ class StorageServiceProxy extends ServiceProxy {
     }
 
     return (await this.getDevStorageManager()).config.save(scopedKey, value);
+  }
+
+  async configLoadMultiple(keys: string[]): Promise<StorageRecord> {
+    if (this.isExtension) {
+      const values = await Promise.all(keys.map((key) => this.configLoad(key)));
+      return Object.fromEntries(keys.map((key, i) => [key, values[i]]));
+    }
+
+    const scoped = keys.map(resolveScopedKey);
+    const manager = await this.getDevStorageManager();
+    const values = await manager.config.loadMultiple(scoped);
+    return Object.fromEntries(
+      keys.map((key, i) => [key, values[scoped[i]!] ?? null]),
+    );
   }
 
   async configLoad(
@@ -561,16 +484,32 @@ class StorageServiceProxy extends ServiceProxy {
     return (await this.getDevStorageManager()).cache.clear();
   }
 
-  async chatSave(chatId: string, data: unknown): Promise<unknown> {
+  async chatHistoryPage(limit: number, offset: number) {
+    if (this.isExtension || getNamespacePrefix()) return undefined;
+    return (await this.getDevStorageManager()).chat.history?.(limit, offset);
+  }
+  async chatSave(
+    chatId: string,
+    data: unknown,
+    expectedWriteId?: string | null,
+    changedNodes?: StorageRecord[],
+  ): Promise<unknown> {
     const scopedChatId = resolveScopedKey(chatId);
     if (this.isExtension) {
       return this.sendStorageMessage(MessageTypes.STORAGE_CHAT_SAVE, {
         chatId: scopedChatId,
         data,
+        expectedWriteId,
       });
     }
 
-    return (await this.getDevStorageManager()).chat.save(scopedChatId, data);
+    return (await this.getDevStorageManager()).chat.save(
+      scopedChatId,
+      data,
+      expectedWriteId,
+      getNamespacePrefix(),
+      changedNodes,
+    );
   }
 
   async chatLoad(chatId: string): Promise<unknown> {
@@ -593,6 +532,20 @@ class StorageServiceProxy extends ServiceProxy {
     }
 
     return (await this.getDevStorageManager()).chat.exists(scopedChatId);
+  }
+
+  async chatSupportsChanges(): Promise<boolean> {
+    return (
+      !this.isExtension &&
+      (await this.getDevStorageManager()).chat.incrementalChat === true
+    );
+  }
+
+  async chatOwnsAttachments(): Promise<boolean> {
+    return (
+      !this.isExtension &&
+      (await this.getDevStorageManager()).chat.ownsAttachments === true
+    );
   }
 
   async chatRemove(chatId: string): Promise<unknown> {
@@ -636,6 +589,7 @@ class StorageServiceProxy extends ServiceProxy {
     fileId: string,
     data: unknown,
     category = "general",
+    attachment?: AttachmentWrite,
   ): Promise<unknown> {
     const scopedFileId = resolveScopedKey(fileId);
     const scopedCategory = resolveScopedCategory(category);
@@ -651,6 +605,7 @@ class StorageServiceProxy extends ServiceProxy {
       scopedFileId,
       data,
       scopedCategory,
+      attachment && { ...attachment, chat: resolveScopedKey(attachment.chat) },
     );
   }
 
@@ -879,8 +834,7 @@ class StorageServiceProxy extends ServiceProxy {
         this.configClear(),
         this.settingsClear(),
         this.cacheClear(),
-        this.chatClear(),
-        this.filesClear(),
+        this.chatClear().then(() => this.filesClear()),
         this.dataClear(),
       ]);
       return true;

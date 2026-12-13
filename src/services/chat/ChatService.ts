@@ -8,7 +8,23 @@ import Logger from "../common/LoggerService";
 export type ChatRole = "system" | "user" | "assistant";
 export type ChatAttachment = string | Blob | File;
 
+export type GenerationKind = "text" | "voice" | "edit" | "regenerate";
+export type GenerationOutcome =
+  | "completed"
+  | "failed"
+  | "cancelled"
+  | "interrupted";
+export interface GenerationAttempt {
+  id: string;
+  kind: GenerationKind;
+  startedAt: number;
+  status: "accepted" | GenerationOutcome;
+  endedAt?: number;
+  replyId?: string;
+}
+
 export interface ChatNode {
+  generations?: GenerationAttempt[];
   id: string;
   parentId: string | null;
   content: string | null;
@@ -22,7 +38,7 @@ export interface ChatNode {
   contextUsage?: ContextUsage | undefined;
   imageFileIds?: string[];
   audioFileIds?: string[];
-  responseState?: "draft" | "failed";
+  responseState?: "draft" | "failed" | "cancelled" | "interrupted";
   isEdit?: boolean;
   originalId?: string;
 }
@@ -75,6 +91,32 @@ export class ChatService {
   private nodes = new Map<string, ChatNode>();
   private activePath: string[];
   private maxMessages: number;
+  private checkpoint = Symbol();
+  private readonly changed = new Set<ChatNode>();
+
+  // A missed, failed or reordered snapshot invalidates the previous token.
+  captureChanges(previous?: symbol) {
+    const incremental = previous === this.checkpoint;
+    const changes = incremental
+      ? Array.from(this.changed, ({ branches, ...fields }) => ({
+          fields: structuredClone(fields),
+          children: branches.map((child) => child.id),
+        }))
+      : undefined;
+    this.changed.clear();
+    this.checkpoint = Symbol();
+    let count = 0;
+    let characters = 0;
+    let firstUser: string | undefined;
+    for (const id of this.activePath) {
+      const node = this.nodes.get(id);
+      if (!node || node.role === "system") continue;
+      count++;
+      characters += node.content?.length ?? 0;
+      if (node.role === "user") firstUser ??= node.content ?? "";
+    }
+    return { token: this.checkpoint, changes, count, characters, firstUser };
+  }
 
   constructor() {
     this.tree = this._createRoot();
@@ -158,7 +200,11 @@ export class ChatService {
       timestamp: Date.now(),
     };
 
+    const attempt = parent.generations?.at(-1);
+    if (role === "assistant" && attempt?.status === "accepted")
+      attempt.replyId = newMessage.id;
     parent.branches.push(newMessage);
+    this.changed.add(parent).add(newMessage);
     this.nodes.set(newMessage.id, newMessage);
     parent.currentBranchIndex = parent.branches.length - 1;
     this.activePath.push(newMessage.id);
@@ -186,40 +232,85 @@ export class ChatService {
       }
       const node = this._findNode(nodeId);
       if (node && node.role !== "system") {
-        messages.push({
-          id: node.id,
-          role: node.role,
-          content: node.content ?? "",
-          images: node.images || [],
-          audios: node.audios || [],
-          imageFileIds: node.imageFileIds || [],
-          audioFileIds: node.audioFileIds || [],
-          thinking: node.thinking || "",
-          contextUsage: node.contextUsage,
-          timestamp: node.timestamp,
-          parentId: node.parentId,
-          branchInfo: this._getBranchInfo(node),
-        });
+        messages.push(this.toMessage(node));
       }
     }
 
     return messages;
   }
 
+  private toMessage(node: ChatNode): FlatChatMessage {
+    return {
+      id: node.id,
+      role: node.role,
+      content: node.content ?? "",
+      images: node.images || [],
+      audios: node.audios || [],
+      imageFileIds: node.imageFileIds || [],
+      audioFileIds: node.audioFileIds || [],
+      thinking: node.thinking || "",
+      contextUsage: node.contextUsage,
+      timestamp: node.timestamp,
+      parentId: node.parentId,
+      branchInfo: this._getBranchInfo(node),
+    };
+  }
+
   /**
-   * Only completed replies belong in future prompts, including after a restart.
+   * Keep each attempt on its user node, including retries that produce no reply.
    */
+  beginGeneration(kind: GenerationKind) {
+    const user = this.nodes.get(this.activePath[this.activePath.length - 1]!);
+    if (user?.role !== "user")
+      throw Error("A generation needs an active user turn");
+    const attempt: GenerationAttempt = {
+      id: crypto.randomUUID(),
+      kind,
+      startedAt: Date.now(),
+      status: "accepted",
+    };
+    (user.generations ??= []).push(attempt);
+    this.changed.add(user);
+    return {
+      id: attempt.id,
+      finish: (status: GenerationOutcome) => {
+        if (attempt.status !== "accepted" || this.nodes.get(user.id) !== user)
+          return false;
+        const last = this.nodes.get(
+          this.activePath[this.activePath.length - 1]!,
+        );
+        if (last?.role === "assistant" && last.parentId === user.id)
+          attempt.replyId = last.id;
+        attempt.status = status;
+        attempt.endedAt = Date.now();
+        this.changed.add(user);
+        return true;
+      },
+    };
+  }
+
   setResponseState(state: "draft" | "failed" | "complete"): void {
     const node = this.nodes.get(this.activePath[this.activePath.length - 1]!);
     if (node?.role !== "assistant") return;
+    this.changed.add(node);
     if (state === "complete") delete node.responseState;
     else node.responseState = state;
+  }
+
+  finishDraft(state: "cancelled" | "failed") {
+    const node = this.nodes.get(this.activePath[this.activePath.length - 1]!);
+    if (node?.responseState !== "draft") return;
+    node.responseState = state;
+    this.changed.add(node);
   }
 
   setLastContextUsage(usage: ContextUsage): void {
     const lastId = this.activePath[this.activePath.length - 1];
     const node = lastId ? this._findNode(lastId) : null;
-    if (node?.role === "assistant") node.contextUsage = usage;
+    if (node?.role === "assistant") {
+      this.changed.add(node);
+      node.contextUsage = usage;
+    }
   }
 
   updateLastMessage(content: string, thinking?: string): void {
@@ -235,6 +326,7 @@ export class ChatService {
     const node = this._findNode(lastId);
 
     if (node) {
+      this.changed.add(node);
       node.content = content;
       if (thinking !== undefined) {
         node.thinking = thinking;
@@ -301,70 +393,38 @@ export class ChatService {
       });
     }
 
-    // Add active conversation messages
-    const messages = this.getMessages();
-    formatted.push(
-      ...messages
-        .filter((m) => !this.nodes.get(m.id)?.responseState)
-        .map((m) => {
-          const payload: {
-            role: ChatRole;
-            content: string;
-            images?: ChatAttachment[];
-            audios?: ChatAttachment[];
-          } = {
-            role: m.role,
-            content: m.content,
-          };
-          if (m.images.length > 0) {
-            payload.images = m.images;
-          }
-          if (m.audios.length > 0) {
-            payload.audios = m.audios;
-          }
-          return payload;
-        }),
-    );
-
+    for (const id of this.activePath) {
+      const node = this.nodes.get(id);
+      if (!node || node.role === "system" || node.responseState) continue;
+      formatted.push({
+        role: node.role,
+        content: node.content ?? "",
+        ...(node.images?.length ? { images: node.images } : {}),
+        ...(node.audios?.length ? { audios: node.audios } : {}),
+      });
+    }
     return formatted;
   }
 
-  /**
-   * Get last message
-   * @returns {Object|null}
-   */
-  getLastMessage(): FlatChatMessage | null {
-    return this.getMessages(Math.max(1, this.activePath.length - 1))[0] ?? null;
-  }
-
-  /**
-   * Get last user message
-   * @returns {Object|null}
-   */
-  getLastUserMessage(): FlatChatMessage | null {
-    const messages = this.getMessages();
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const message = messages[i];
-      if (message && message.role === "user") {
-        return message;
-      }
+  private last(role?: ChatRole): FlatChatMessage | null {
+    for (let i = this.activePath.length - 1; i > 0; i--) {
+      const node = this.nodes.get(this.activePath[i]!);
+      if (node && node.role !== "system" && (!role || node.role === role))
+        return this.toMessage(node);
     }
     return null;
   }
 
-  /**
-   * Get last assistant message
-   * @returns {Object|null}
-   */
-  getLastAssistantMessage(): FlatChatMessage | null {
-    const messages = this.getMessages();
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const message = messages[i];
-      if (message && message.role === "assistant") {
-        return message;
-      }
-    }
-    return null;
+  getLastMessage() {
+    return this.last();
+  }
+
+  getLastUserMessage() {
+    return this.last("user");
+  }
+
+  getLastAssistantMessage() {
+    return this.last("assistant");
   }
 
   /**
@@ -425,8 +485,8 @@ export class ChatService {
       content: newContent,
       images: newImages !== null ? newImages : node.images || [],
       audios: newAudios !== null ? newAudios : node.audios || [],
-      imageFileIds: node.imageFileIds || [],
-      audioFileIds: node.audioFileIds || [],
+      imageFileIds: newImages === null ? node.imageFileIds || [] : [],
+      audioFileIds: newAudios === null ? node.audioFileIds || [] : [],
       branches: [],
       currentBranchIndex: 0,
       timestamp: Date.now(),
@@ -435,6 +495,7 @@ export class ChatService {
     };
 
     parent.branches.push(newMessage);
+    this.changed.add(parent).add(newMessage);
     this.nodes.set(newMessage.id, newMessage);
     parent.currentBranchIndex = parent.branches.length - 1;
 
@@ -485,6 +546,7 @@ export class ChatService {
       throw new Error(`Invalid branch index ${branchIndex}`);
     }
 
+    this.changed.add(node);
     node.currentBranchIndex = branchIndex;
     const newBranch = node.branches[branchIndex];
     if (!newBranch) {
@@ -608,7 +670,7 @@ export class ChatService {
    */
   importTree(
     data: Partial<ExportedChatTree> | ImportTreeData | null | undefined,
-  ): void {
+  ): boolean {
     const typed = data;
     if (!typed || !typed.tree || !typed.activePath) {
       throw new Error("Invalid tree data");
@@ -655,6 +717,21 @@ export class ChatService {
         throw new Error("Invalid active chat path");
       }
     }
+    this.changed.clear();
+    this.checkpoint = Symbol();
+    for (const node of nodes.values()) {
+      if (node.responseState === "draft") {
+        node.responseState = "interrupted";
+        this.changed.add(node);
+      }
+      if (Array.isArray(node.generations)) {
+        for (const attempt of node.generations)
+          if (attempt?.status === "accepted") {
+            attempt.status = "interrupted";
+            this.changed.add(node);
+          }
+      }
+    }
     this.nodes = nodes;
     this.tree = root;
     this.activePath = [...typed.activePath];
@@ -664,12 +741,15 @@ export class ChatService {
       this.activePath.length - 1,
       "messages",
     );
+    return this.changed.size > 0;
   }
 
   /**
    * Clear the tree
    */
   clear(): void {
+    this.changed.clear();
+    this.checkpoint = Symbol();
     this.tree = this._createRoot();
     this.nodes = new Map([["root", this.tree]]);
     this.activePath = ["root"];

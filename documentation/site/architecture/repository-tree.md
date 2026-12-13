@@ -4,50 +4,50 @@ VAssist repository tree and file metrics.
 
 ## Totals
 
-- Directories: 218
-- Files: 848
-- Text files counted for metrics: 704
-- Total text lines: 210719
-- Code files counted for metrics: 562
-- Total code lines: 184981
+- Directories: 231
+- Files: 902
+- Text files counted for metrics: 758
+- Total text lines: 215667
+- Code files counted for metrics: 614
+- Total code lines: 189780
 
 ## Line Counts by File Type
 
-| File Type    | Extensions              | Files | Lines |
-| ------------ | ----------------------- | ----: | ----: |
-| Batch Script | .bat                    |     1 |    94 |
-| C and C++    | .c, .cc, .cpp, .h, .hpp |     8 |  2764 |
-| CSS          | .css, .scss, .less      |     8 |  3894 |
-| HTML         | .html                   |     5 |   191 |
-| Java         | .java                   |     4 |   215 |
-| JavaScript   | .js, .mjs, .cjs         |     2 |    89 |
-| Kotlin       | .kt                     |    29 | 12830 |
-| Shell Script | (no extension)          |     5 |   654 |
-| TSX          | .tsx                    |   162 | 65594 |
-| TypeScript   | .ts, .mts, .cts         |   338 | 98656 |
-| Gradle       | .gradle                 |     7 |   580 |
-| JSON         | .json                   |    19 |   651 |
-| Markdown     | .md                     |    43 |  7424 |
-| Other Text   | mixed                   |    41 | 12003 |
-| Plain Text   | (no extension)          |    14 |  4271 |
-| Properties   | .properties             |     2 |    29 |
-| SVG          | .svg                    |     4 |   342 |
-| XML          | .xml                    |    12 |   438 |
+| File Type    | Extensions              | Files |  Lines |
+| ------------ | ----------------------- | ----: | -----: |
+| Batch Script | .bat                    |     1 |     94 |
+| C and C++    | .c, .cc, .cpp, .h, .hpp |     8 |   2764 |
+| CSS          | .css, .scss, .less      |     8 |   3894 |
+| HTML         | .html                   |     5 |    191 |
+| Java         | .java                   |     4 |    215 |
+| JavaScript   | .js, .mjs, .cjs         |     2 |     89 |
+| Kotlin       | .kt                     |    37 |  13755 |
+| Shell Script | (no extension)          |     5 |    654 |
+| TSX          | .tsx                    |   162 |  65460 |
+| TypeScript   | .ts, .mts, .cts         |   382 | 102664 |
+| Gradle       | .gradle                 |     7 |    614 |
+| JSON         | .json                   |    21 |    766 |
+| Markdown     | .md                     |    43 |   7424 |
+| Other Text   | mixed                   |    41 |  12003 |
+| Plain Text   | (no extension)          |    14 |   4271 |
+| Properties   | .properties             |     2 |     29 |
+| SVG          | .svg                    |     4 |    342 |
+| XML          | .xml                    |    12 |    438 |
 
 ## Top-Level Summary
 
 - .husky/: 1 directories, 1 files
-- android/: 69 directories, 101 files
+- android/: 75 directories, 109 files
 - android-src/: 1 directories, 3 files
 - documentation/: 16 directories, 67 files
-- electron/: 22 directories, 84 files
+- electron/: 24 directories, 93 files
 - embed/: 1 directories, 1 files
-- extension/: 6 directories, 19 files
+- extension/: 6 directories, 20 files
 - licenses/: 1 directories, 1 files
 - packages/: 5 directories, 16 files
 - public/: 14 directories, 74 files
-- src/: 67 directories, 374 files
-- tests/: 11 directories, 60 files
+- src/: 72 directories, 396 files
+- tests/: 11 directories, 74 files
 - tools/: 4 directories, 14 files
 - .gitignore: file
 - .prettierignore: file
@@ -95,9 +95,13 @@ vassist/
 │   │   │   ├── androidTest/
 │   │   │   │   └── java/
 │   │   │   │       └── com/
-│   │   │   │           └── getcapacitor/
-│   │   │   │               └── myapp/
-│   │   │   │                   └── ExampleInstrumentedTest.java
+│   │   │   │           ├── getcapacitor/
+│   │   │   │           │   └── myapp/
+│   │   │   │           │       └── ExampleInstrumentedTest.java
+│   │   │   │           └── vassist/
+│   │   │   │               └── app/
+│   │   │   │                   └── storage/
+│   │   │   │                       └── ProfileStoreTest.kt
 │   │   │   ├── main/
 │   │   │   │   ├── java/
 │   │   │   │   │   └── com/
@@ -133,6 +137,16 @@ vassist/
 │   │   │   │   │               │   └── NativeARBridge.kt
 │   │   │   │   │               ├── service/
 │   │   │   │   │               │   └── VAssistWallpaperService.kt
+│   │   │   │   │               ├── storage/
+│   │   │   │   │               │   ├── bridge/
+│   │   │   │   │               │   │   ├── CatalogBridge.kt
+│   │   │   │   │               │   │   └── ProfileBridge.kt
+│   │   │   │   │               │   └── sqlite/
+│   │   │   │   │               │       ├── Attachments.kt
+│   │   │   │   │               │       ├── CatalogStore.kt
+│   │   │   │   │               │       ├── ProfileStore.kt
+│   │   │   │   │               │       ├── RecordStore.kt
+│   │   │   │   │               │       └── SchemaMigrations.kt
 │   │   │   │   │               ├── webview/
 │   │   │   │   │               │   ├── BackgroundMotionBridge.kt
 │   │   │   │   │               │   └── RendererWebView.kt
@@ -394,6 +408,17 @@ vassist/
 │   │   │   ├── modelSafety.ts
 │   │   │   ├── pythonServerManager.ts
 │   │   │   └── whisperCppManager.ts
+│   │   ├── storage/
+│   │   │   ├── sqlite/
+│   │   │   │   ├── attachments.ts
+│   │   │   │   ├── migrate.ts
+│   │   │   │   └── statements.ts
+│   │   │   ├── CatalogStore.ts
+│   │   │   ├── ObjectStore.ts
+│   │   │   ├── RecordStore.ts
+│   │   │   ├── StartupStore.ts
+│   │   │   ├── worker.ts
+│   │   │   └── WorkerClient.ts
 │   │   ├── system/
 │   │   │   ├── devTools.ts
 │   │   │   └── permissionsProtocol.ts
@@ -477,7 +502,8 @@ vassist/
 │   │   └── offscreen.ts
 │   ├── shared/
 │   │   ├── MessageBridge.ts
-│   │   └── MessageTypes.ts
+│   │   ├── MessageTypes.ts
+│   │   └── storageBlobs.ts
 │   └── manifest.json
 ├── licenses/
 │   └── livekit-aura.txt
@@ -843,6 +869,7 @@ vassist/
 │   │   ├── androidWhisperModels.ts
 │   │   ├── animationConfig.ts
 │   │   ├── backgroundCatalog.ts
+│   │   ├── desktopProxy.ts
 │   │   ├── llmParameters.ts
 │   │   ├── modelSafety.ts
 │   │   ├── promptConfig.ts
@@ -908,6 +935,7 @@ vassist/
 │   │   │   ├── AudioVisualizationService.ts
 │   │   │   ├── LiveLipSyncService.ts
 │   │   │   ├── MicrophoneService.ts
+│   │   │   ├── RendererSpeechOutput.ts
 │   │   │   ├── STTService.ts
 │   │   │   ├── SttTtsEventService.ts
 │   │   │   ├── TTSService.ts
@@ -921,7 +949,9 @@ vassist/
 │   │   │   ├── ChatService.ts
 │   │   │   ├── ChatSessionRuntime.ts
 │   │   │   ├── ChatSpeechService.ts
-│   │   │   └── DocumentInteractionService.ts
+│   │   │   ├── DocumentInteractionService.ts
+│   │   │   ├── GenerationRunner.ts
+│   │   │   └── ReplySpeech.ts
 │   │   ├── common/
 │   │   │   ├── Logger.ts
 │   │   │   ├── LoggerService.ts
@@ -972,8 +1002,31 @@ vassist/
 │   │   │   ├── DexieStorageAdapter.ts
 │   │   │   ├── MemoryStorageAdapter.ts
 │   │   │   ├── RemoteStorageAdapter.ts
+│   │   │   ├── SqliteStorageAdapter.ts
 │   │   │   └── types.ts
+│   │   ├── android/
+│   │   │   ├── catalogBridge.ts
+│   │   │   ├── profileBridge.ts
+│   │   │   └── Requests.ts
+│   │   ├── chat/
+│   │   │   ├── Conflict.ts
+│   │   │   ├── Repository.ts
+│   │   │   └── Snapshot.ts
+│   │   ├── files/
+│   │   │   ├── components.ts
+│   │   │   ├── Repository.ts
+│   │   │   └── Source.ts
+│   │   ├── profile/
+│   │   │   ├── bind.ts
+│   │   │   ├── settings.ts
+│   │   │   └── validators.ts
+│   │   ├── sqlite/
+│   │   │   ├── codec.ts
+│   │   │   ├── migrations.json
+│   │   │   ├── protocol.ts
+│   │   │   └── queries.json
 │   │   ├── DatabaseSchema.ts
+│   │   ├── host.ts
 │   │   ├── index.ts
 │   │   ├── StorageAdapter.ts
 │   │   ├── StorageAdapterRegistry.ts
@@ -1034,6 +1087,7 @@ vassist/
 ├── tests/
 │   ├── e2e/
 │   │   ├── electron/
+│   │   │   ├── backup.spec.ts
 │   │   │   ├── chat.history.spec.ts
 │   │   │   ├── chat.interactions.spec.ts
 │   │   │   ├── chat.voice-mode.spec.ts
@@ -1046,6 +1100,7 @@ vassist/
 │   │   │   ├── settings.tts.spec.ts
 │   │   │   ├── settings.ui.spec.ts
 │   │   │   ├── setup.wizard.spec.ts
+│   │   │   ├── startup.profiles.spec.ts
 │   │   │   ├── toolbar.interactions.spec.ts
 │   │   │   └── window.controls.spec.ts
 │   │   ├── extension/
@@ -1073,6 +1128,7 @@ vassist/
 │   │       ├── chat.history.spec.ts
 │   │       ├── chat.interactions.spec.ts
 │   │       ├── chat.voice-mode.spec.ts
+│   │       ├── companion.playback.spec.ts
 │   │       ├── settings.3d.spec.ts
 │   │       ├── settings.ai-features.spec.ts
 │   │       ├── settings.coverage.spec.ts
@@ -1081,11 +1137,14 @@ vassist/
 │   │       ├── settings.tts.spec.ts
 │   │       ├── settings.ui.spec.ts
 │   │       ├── setup.wizard.spec.ts
+│   │       ├── storage.reopen.spec.ts
 │   │       └── toolbar.interactions.spec.ts
 │   ├── fixtures/
 │   │   ├── electron.ts
 │   │   ├── extension.ts
 │   │   ├── shared.ts
+│   │   ├── silent-wave.ts
+│   │   ├── storage-baseline.ts
 │   │   └── web.ts
 │   ├── helpers/
 │   │   ├── extensionTestApi.ts
@@ -1094,12 +1153,20 @@ vassist/
 │   │   ├── setup.ts
 │   │   └── testApi.ts
 │   ├── hosts/
+│   │   ├── desktop-startup.ts
+│   │   ├── desktop-storage.ts
 │   │   └── extension-host.html
 │   ├── integration/
 │   │   ├── chat-reliability.test.ts
-│   │   └── runtime-ownership.test.ts
+│   │   ├── desktop-assets.node.ts
+│   │   ├── desktop-startup.node.ts
+│   │   ├── runtime-ownership.test.ts
+│   │   └── sqlite-migrations.node.ts
 │   ├── unit/
-│   │   └── model-safety.test.ts
+│   │   ├── android-profile.test.ts
+│   │   ├── desktop-proxy.test.ts
+│   │   ├── model-safety.test.ts
+│   │   └── storage-blobs.test.ts
 │   ├── extensionTestHost.ts
 │   └── llm-parameters-check.ts
 ├── tools/

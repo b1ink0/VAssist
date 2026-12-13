@@ -297,12 +297,21 @@ export const registerChatInteractionsSuite = (
       await openChat();
       await focusComposerPage(platform, composerPage);
 
-      await shellPage
-        .getByTitle("Enable temp mode - chat won't be saved")
-        .click();
-      await expect(
-        shellPage.getByTitle("Disable temp mode - chat will be saved"),
-      ).toBeVisible();
+      const options = shellPage.getByTestId("chat-panel-options");
+      if (await options.isVisible()) {
+        await options.click();
+        await shellPage.getByText("Temporary", { exact: true }).click();
+        await expect(
+          shellPage.getByRole("button", { name: "Disable temporary chat" }),
+        ).toBeVisible();
+      } else {
+        await shellPage
+          .getByTitle("Enable temp mode - chat won't be saved")
+          .click();
+        await expect(
+          shellPage.getByTitle("Disable temp mode - chat will be saved"),
+        ).toBeVisible();
+      }
 
       await sendPromptAndWaitForAssistant(
         composerPage,
@@ -609,6 +618,7 @@ export const registerChatHistorySuite = (
       await seedChatHistoryEntries([...seededChats]);
       await openHistory();
 
+      await page.getByTestId("chat-history-options-chat_voice_plan").click();
       await page.getByTestId("chat-history-edit-chat_voice_plan").click();
       await page
         .getByPlaceholder("Enter new title...")
@@ -635,6 +645,9 @@ export const registerChatHistorySuite = (
       await seedChatHistoryEntries([...seededChats]);
       await openHistory();
 
+      await page
+        .getByTestId("chat-history-options-chat_translation_notes")
+        .click();
       await page
         .getByTestId("chat-history-delete-chat_translation_notes")
         .click();

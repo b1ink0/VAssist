@@ -1,3 +1,5 @@
+import { ReplySpeech } from "../../src/services/chat/ReplySpeech";
+import { runGeneration } from "../../src/services/chat/GenerationRunner";
 import { ChatSessionRuntime } from "../../src/services/chat/ChatSessionRuntime";
 import { LocalAIServer } from "../../electron/server/http-server";
 import { EventEmitter } from "node:events";
@@ -127,6 +129,7 @@ test("tree saves reuse media, reject failed writes and keep history reads isolat
       chatSave: async (id: string, value: unknown) => records.set(id, value),
       chatGetAll: async () => Object.fromEntries(records),
       chatRemove: async (id: string) => records.delete(id),
+      chatClear: async () => records.clear(),
       fileSave: async (id: string, value: { data: string }) => {
         if (value.data === "bad") throw new Error("disk full");
         files.set(id, value);
@@ -149,6 +152,11 @@ test("tree saves reuse media, reject failed writes and keep history reads isolat
   expect(chat.getLastMessage()?.content).toBe("other");
   await history.deleteChat("a");
   expect(files.size).toBe(0);
+  files.set("avatar", {});
+  chat.addMessage("user", "again", ["photo"]);
+  await save();
+  await history.clearAll();
+  expect([...files.keys()]).toEqual(["avatar"]);
 });
 
 test("Android follow-up omits past bytes and rejects an interrupted stream", async () => {
@@ -347,4 +355,186 @@ test("a generation shares one cancellation signal and leaves the successor activ
   session.cancel();
   expect(run.isCurrent()).toBe(false);
   expect(session.generation().isCurrent()).toBe(true);
+});
+
+for (const input of ["text", "voice"] as const) {
+  test(
+    input +
+      " uses the session checkpoint and recovers an unfinished attempt once",
+    async () => {
+      const chat = new ChatService();
+      const session = new ChatSessionRuntime({
+        setState() {},
+        getState: () => ({ openChat() {} }),
+      } as any);
+      const phases: string[] = [];
+      session.registerGenerationHandler(async (command) => {
+        if (command.type !== "send" || !command.input)
+          throw Error("Expected send");
+        const {
+          text,
+          images = null,
+          audios: audio = null,
+          input: kind,
+        } = command;
+        expect(kind).toBe(input);
+        chat.addMessage("user", text, images, audio);
+        await runGeneration(
+          chat,
+          kind,
+          session.generation().signal,
+          async (phase) => {
+            phases.push(phase);
+            const snapshot = structuredClone(chat.exportTree());
+            const restored = new ChatService();
+            expect(restored.importTree(snapshot)).toBe(phase === "accepted");
+            expect(restored.importTree(restored.exportTree())).toBe(false);
+          },
+          async (turn) => {
+            expect(phases).toEqual(["accepted"]);
+            chat.addMessage("assistant", "partial");
+            chat.setResponseState("draft");
+            session.cancel();
+            expect(turn.isCurrent()).toBe(false);
+            await turn.settle("completed");
+          },
+        );
+      });
+      await session.execute({ type: "send", input, text: "hello" });
+      expect(phases).toEqual(["accepted", "terminal"]);
+      expect(chat.exportTree().tree.branches[0]?.generations?.[0]?.status).toBe(
+        "cancelled",
+      );
+    },
+  );
+}
+
+test("speech waits for capacity and cannot change a committed reply on stop", async () => {
+  const chat = new ChatService();
+  chat.addMessage("user", "hello");
+  const controller = new AbortController();
+  const phases: string[] = [];
+  const clips: string[] = [];
+  let ready = () => {};
+  let capacity = false;
+  await runGeneration(
+    chat,
+    "voice",
+    controller.signal,
+    async (phase) => {
+      phases.push(phase);
+    },
+    async (turn) => {
+      const speech = new ReplySpeech(
+        {
+          available: () => capacity,
+          subscribe: (fn) => {
+            ready = fn;
+            return () => {};
+          },
+          enqueue: async (text) => {
+            clips.push(text);
+            return true;
+          },
+          complete: () => {
+            throw Error("cancelled speech must not complete");
+          },
+        },
+        turn.id,
+        turn.signal,
+      );
+      chat.addMessage("assistant", "Hello. Bye.");
+      chat.setResponseState("draft");
+      speech.push("Hello. Bye.");
+      await turn.settle("completed");
+      const done = speech.finish();
+      expect(phases).toEqual(["accepted", "terminal"]);
+      expect(clips).toEqual([]);
+      capacity = true;
+      ready();
+      controller.abort();
+      await done;
+      expect(clips).toEqual(["Hello."]);
+    },
+  );
+  expect(chat.exportTree().tree.branches[0]?.generations?.[0]?.status).toBe(
+    "completed",
+  );
+});
+
+test("a rejected draft preserves the revision for the terminal checkpoint", async () => {
+  const chat = new ChatService();
+  let record: any = null;
+  let fail = false;
+  const history = new ChatHistoryService({
+    storageProxy: {
+      chatLoad: async () => structuredClone(record),
+      chatSave: async (_id: string, next: any, expected: string | null) => {
+        if (fail) throw Error("draft rejected");
+        expect(expected).toBe(record?.metadata.writeId ?? null);
+        record = structuredClone(next);
+        return true;
+      },
+    } as any,
+  });
+  const save = () =>
+    history.saveChat({ chatId: "draft", chatService: chat, title: "Draft" });
+  chat.addMessage("user", "hello");
+  const turn = chat.beginGeneration("voice");
+  await save();
+  const reply = chat.addMessage("assistant", "part");
+  chat.setResponseState("draft");
+  expect(chat.exportTree().tree.branches[0]?.generations?.[0]?.replyId).toBe(
+    reply,
+  );
+  fail = true;
+  await expect(save()).rejects.toThrow("draft rejected");
+  fail = false;
+  chat.updateLastMessage("complete");
+  turn.finish("completed");
+  chat.setResponseState("complete");
+  await save();
+  expect(record.chatService.tree.branches[0].branches[0].content).toBe(
+    "complete",
+  );
+});
+
+test("cancellation waits for storage even when a provider never returns", async () => {
+  const chat = new ChatService();
+  chat.addMessage("user", "stop");
+  const controller = new AbortController();
+  let finished = false;
+  let release!: () => void;
+  const write = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let started!: () => void;
+  const active = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const request = runGeneration(
+    chat,
+    "voice",
+    controller.signal,
+    async (phase) => {
+      if (phase === "terminal") await write;
+    },
+    async (turn) => {
+      started();
+      await new Promise<void>(() => {});
+      if (turn.isCurrent()) throw Error("stale provider");
+    },
+  ).then(() => {
+    finished = true;
+  });
+  await active;
+  controller.abort();
+  await Promise.resolve();
+  expect(finished).toBe(false);
+  release();
+  await request;
+  expect(finished).toBe(true);
+  expect(chat.exportTree().tree.branches[0]?.generations?.[0]?.status).toBe(
+    "cancelled",
+  );
 });

@@ -169,6 +169,8 @@ export interface ElectronIPC {
 }
 
 export interface ElectronAPI {
+  profileCatalog?: import("../storage/sqlite/protocol").CatalogBridge;
+  profileSettings?: import("../storage/profile/settings").ProfileBridge;
   selectionToolbar?: import("../config/toolbarConfig").DesktopToolbarBridge;
   desktopToolbar?: import("../config/toolbarConfig").DesktopToolbarHostBridge;
   xr?: ElectronXrAPI;

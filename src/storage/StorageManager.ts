@@ -12,11 +12,17 @@ import {
 } from "./StorageAdapterRegistry";
 import type { StorageAdapterLike, StorageStats } from "./StorageAdapter";
 
+import { CONFIG_VALIDATORS } from "./profile/validators";
+import { hostStorage } from "./host";
+import type { AttachmentWrite } from "./sqlite/protocol";
+import type { AssetSource } from "./files/Source";
+import type { ProfileBridge } from "./profile/settings";
+import { bindProfileSettings } from "./profile/bind";
+
 type UnknownRecord = Record<string, unknown>;
 
-type ConfigValidator = (data: unknown) => boolean;
-
-interface ConfigNamespace {
+export interface ConfigNamespace {
+  loadMultiple: (keys: string[]) => Promise<Record<string, unknown>>;
   save: (key: string, value: unknown) => Promise<boolean>;
   load: <T = unknown>(
     key: string,
@@ -28,7 +34,7 @@ interface ConfigNamespace {
   clear: () => Promise<boolean>;
 }
 
-interface SettingsNamespace extends ConfigNamespace {}
+type SettingsNamespace = Omit<ConfigNamespace, "loadMultiple">;
 
 interface CacheNamespace {
   save: (key: string, value: unknown, ttlSeconds?: number) => Promise<boolean>;
@@ -41,7 +47,16 @@ interface CacheNamespace {
 }
 
 interface ChatNamespace {
-  save: (chatId: string, data: UnknownRecord) => Promise<boolean>;
+  ownsAttachments?: boolean;
+  incrementalChat?: boolean;
+  save: (
+    chatId: string,
+    data: UnknownRecord,
+    expectedWriteId?: string | null,
+    prefix?: string,
+    changedNodes?: UnknownRecord[],
+  ) => Promise<boolean>;
+  history?: (limit: number, offset: number) => Promise<UnknownRecord[]>;
   load: (chatId: string) => Promise<unknown>;
   exists: (chatId: string) => Promise<boolean>;
   remove: (chatId: string) => Promise<boolean>;
@@ -49,8 +64,14 @@ interface ChatNamespace {
   clear: () => Promise<boolean>;
 }
 
-interface FilesNamespace {
-  save: (fileId: string, data: unknown, category?: string) => Promise<boolean>;
+export interface FilesNamespace {
+  readonly source?: AssetSource;
+  save: (
+    fileId: string,
+    data: unknown,
+    category?: string,
+    attachment?: AttachmentWrite,
+  ) => Promise<boolean>;
   load: (fileId: string) => Promise<unknown>;
   exists: (fileId: string) => Promise<boolean>;
   remove: (fileId: string) => Promise<boolean>;
@@ -60,6 +81,15 @@ interface FilesNamespace {
     category: string,
   ) => Promise<Record<string, UnknownRecord>>;
   clear: () => Promise<boolean>;
+}
+
+// These bindings are local capabilities. They are never added to the XR RPC method list.
+export interface StorageBindings {
+  ownsAttachments?: boolean;
+  incrementalChat?: boolean;
+  files?: FilesNamespace;
+  history?: (limit: number, offset: number) => Promise<UnknownRecord[]>;
+  profile?: ProfileBridge;
 }
 
 interface DataNamespace {
@@ -76,76 +106,6 @@ interface DataNamespace {
  * Config Schema Validators
  * Validates data structure before saving to prevent corruption
  */
-const CONFIG_VALIDATORS: Record<string, ConfigValidator> = {
-  setupState: (data: unknown): boolean => {
-    // setupState MUST have: setupCompleted, currentStep, completedSteps, setupData
-    if (typeof data !== "object" || data === null) return false;
-
-    const hasSetupFields =
-      "setupCompleted" in data &&
-      "currentStep" in data &&
-      "completedSteps" in data;
-    const hasUIConfigFields =
-      "enableModelLoading" in data ||
-      "enablePortraitMode" in data ||
-      "theme" in data ||
-      "position" in data ||
-      "fpsLimit" in data;
-
-    return hasSetupFields && !hasUIConfigFields;
-  },
-
-  uiConfig: (data: unknown): boolean => {
-    // uiConfig MUST have: theme, position
-    if (typeof data !== "object" || data === null) return false;
-
-    const hasUIFields =
-      "theme" in data || "position" in data || "enableModelLoading" in data;
-    const hasSetupFields =
-      "setupCompleted" in data ||
-      "currentStep" in data ||
-      "completedSteps" in data;
-
-    return hasUIFields && !hasSetupFields;
-  },
-
-  aiConfig: (data: unknown): boolean => {
-    // aiConfig MUST have: provider
-    if (typeof data !== "object" || data === null) return false;
-
-    const hasAIFields =
-      "provider" in data ||
-      "chromeAi" in data ||
-      "openai" in data ||
-      "ollama" in data;
-    const hasSetupFields = "setupCompleted" in data || "currentStep" in data;
-    const hasUIFields = "theme" in data || "position" in data;
-
-    return hasAIFields && !hasSetupFields && !hasUIFields;
-  },
-
-  ttsConfig: (data: unknown): boolean => {
-    // ttsConfig MUST have: enabled, provider
-    if (typeof data !== "object" || data === null) return false;
-
-    const hasTTSFields = "enabled" in data && "provider" in data;
-    const hasSetupFields = "setupCompleted" in data || "currentStep" in data;
-
-    return hasTTSFields && !hasSetupFields;
-  },
-
-  sttConfig: (data: unknown): boolean => {
-    // sttConfig MUST have provider-specific fields
-    if (typeof data !== "object" || data === null) return false;
-
-    const hasSTTFields =
-      "chromeAi" in data || "openai" in data || "recordingFormat" in data;
-    const hasSetupFields = "setupCompleted" in data || "currentStep" in data;
-
-    return hasSTTFields && !hasSetupFields;
-  },
-};
-
 export class StorageManager {
   private adapter: StorageAdapterLike;
 
@@ -157,12 +117,16 @@ export class StorageManager {
   public data: DataNamespace;
   public db: StorageAdapterLike;
 
-  constructor(adapter: StorageAdapterLike = getDefaultStorageAdapter()) {
+  constructor(
+    adapter: StorageAdapterLike = getDefaultStorageAdapter(),
+    private readonly bindings: StorageBindings = {},
+  ) {
     this.adapter = adapter;
     this.db = this.adapter;
 
     // Namespace for configuration storage (replaces old StorageManager)
     this.config = {
+      loadMultiple: (keys) => this.adapter.getMultiple("config", keys),
       save: (key: string, value: unknown) => this._configSave(key, value),
       load: <T = unknown>(key: string, defaultValue: T | null = null) =>
         this._configLoad<T>(key, defaultValue),
@@ -171,6 +135,9 @@ export class StorageManager {
       getAll: () => this._configGetAll(),
       clear: () => this._configClear(),
     };
+
+    if (bindings.profile)
+      this.config = bindProfileSettings(this.config, bindings.profile);
 
     // Namespace for settings storage
     this.settings = {
@@ -197,8 +164,15 @@ export class StorageManager {
 
     // Namespace for chat storage
     this.chat = {
-      save: (chatId: string, data: UnknownRecord) =>
-        this._chatSave(chatId, data),
+      ownsAttachments: bindings.ownsAttachments === true,
+      incrementalChat: bindings.incrementalChat === true,
+      save: (chatId, data, expectedWriteId, prefix, changedNodes) =>
+        this.adapter.set("chat", chatId, data, {
+          expectedWriteId,
+          prefix,
+          changedNodes,
+        }),
+      ...(bindings.history ? { history: bindings.history } : {}),
       load: (chatId: string) => this._chatLoad(chatId),
       exists: (chatId: string) => this._chatExists(chatId),
       remove: (chatId: string) => this._chatRemove(chatId),
@@ -207,7 +181,7 @@ export class StorageManager {
     };
 
     // Namespace for file storage
-    this.files = {
+    this.files = bindings.files ?? {
       save: (fileId: string, data: unknown, category = "general") =>
         this._fileSave(fileId, data, category),
       load: (fileId: string) => this._fileLoad(fileId),
@@ -237,7 +211,10 @@ export class StorageManager {
    * Get storage statistics
    */
   async getStats(): Promise<StorageStats> {
-    return await this.adapter.getStats();
+    const stats = await this.adapter.getStats();
+    if (this.bindings.profile)
+      stats.config = Object.keys(await this.config.getAll()).length;
+    return stats;
   }
 
   async clearAll(): Promise<boolean> {
@@ -407,13 +384,6 @@ export class StorageManager {
   }
 
   // CHAT NAMESPACE METHODS
-  private async _chatSave(
-    chatId: string,
-    data: UnknownRecord,
-  ): Promise<boolean> {
-    return await this.adapter.set("chat", chatId, data);
-  }
-
   private async _chatLoad(chatId: string): Promise<unknown> {
     return await this.adapter.get("chat", chatId);
   }
@@ -583,13 +553,23 @@ export class StorageManager {
 
 export function createStorageManager(
   adapter?: StorageAdapterSelection | StorageAdapterLike,
+  bindings?: StorageBindings,
 ): StorageManager {
   return new StorageManager(
     adapter ? resolveStorageAdapter(adapter) : getDefaultStorageAdapter(),
+    bindings,
   );
 }
 
-// Export singleton instance
-export const storageManager = createStorageManager();
-
+// Only the live host profile uses SQLite. Injected adapters stay isolated.
+function createDefaultManager() {
+  if (
+    typeof window === "undefined" ||
+    getDefaultStorageAdapter() !== resolveStorageAdapter("dexie")
+  )
+    return createStorageManager();
+  const host = hostStorage(window);
+  return createStorageManager(host.adapter, host.bindings);
+}
+export const storageManager = createDefaultManager();
 export default storageManager;

@@ -755,34 +755,29 @@ export class AnimationManager {
 
       const loadPromise = (async () => {
         try {
-          // Import MotionStorageService dynamically to avoid circular dependencies
-          const { motionStorageService } =
-            await import("../../services/storage/MotionStorageService");
-
-          // Get motion data from storage
-          const motion = await motionStorageService.getMotion(customMotionId);
-          if (!motion || !motion.motionData) {
-            throw new Error(
-              `Custom motion ${customMotionId} not found or has no data`,
+          // Emotes already own a motion URL. Standalone motions only supply an ID.
+          let animation: LoadedAnimationLike;
+          if (filePath?.startsWith("blob:")) {
+            animation = await this.bvmdLoader.loadAsync(
+              customMotionId,
+              filePath,
             );
+          } else {
+            const { motionStorageService } =
+              await import("../../services/storage/MotionStorageService");
+            const motion = await motionStorageService.getMotion(customMotionId);
+            if (!motion?.motionData) {
+              throw new Error(
+                `Custom motion ${customMotionId} not found or has no data`,
+              );
+            }
+            const url = URL.createObjectURL(motion.motionData);
+            try {
+              animation = await this.bvmdLoader.loadAsync(customMotionId, url);
+            } finally {
+              URL.revokeObjectURL(url);
+            }
           }
-
-          // Convert Blob to ArrayBuffer
-          const arrayBuffer = await motion.motionData.arrayBuffer();
-
-          // Create blob URL for the BVMD loader
-          const blobUrl = URL.createObjectURL(
-            new Blob([arrayBuffer], { type: "application/octet-stream" }),
-          );
-
-          // Load using BVMD loader (custom animations are always BVMD)
-          const animation = await this.bvmdLoader.loadAsync(
-            customMotionId,
-            blobUrl,
-          );
-
-          // Clean up blob URL
-          URL.revokeObjectURL(blobUrl);
 
           // Apply transformations
           if (this._shouldFlipAnimations) {

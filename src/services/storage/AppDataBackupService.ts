@@ -4,17 +4,19 @@ import Logger from "../common/LoggerService";
 
 type UnknownRecord = Record<string, unknown>;
 
-type BackupFileCategory =
-  | "model"
-  | "motion"
-  | "pose"
-  | "emote"
-  | "stage"
-  | "voice"
-  | "background"
-  | "image"
-  | "audio"
-  | "general";
+const categories = [
+  "model",
+  "motion",
+  "pose",
+  "emote",
+  "stage",
+  "voice",
+  "background",
+  "image",
+  "audio",
+  "general",
+] as const;
+type BackupFileCategory = (typeof categories)[number];
 
 export interface BackupSelection {
   config: boolean;
@@ -102,37 +104,6 @@ const base64ToArrayBuffer = (base64: string): ArrayBuffer => {
   return bytes.buffer;
 };
 
-const detectFileCategory = (
-  fileId: string,
-  value: unknown,
-): BackupFileCategory => {
-  if (fileId.startsWith("model_")) return "model";
-  if (fileId.startsWith("motion_")) return "motion";
-  if (fileId.startsWith("pose_")) return "pose";
-  if (fileId.startsWith("emote_")) return "emote";
-  if (fileId.startsWith("stage_")) return "stage";
-  if (fileId.startsWith("voice_")) return "voice";
-  if (fileId.startsWith("background_")) return "background";
-  if (fileId.startsWith("image_")) return "image";
-  if (fileId.startsWith("audio_")) return "audio";
-
-  if (!isRecord(value)) {
-    return "general";
-  }
-
-  if (value.modelData instanceof Blob) return "model";
-  if (value.motionData instanceof Blob) return "motion";
-  if (value.poseData instanceof Blob) return "pose";
-  if (value.audioData instanceof Blob || value.cameraData instanceof Blob)
-    return "emote";
-  if (value.stageData instanceof Blob) return "stage";
-  if (value.referenceAudio instanceof Blob) return "voice";
-  if (value.type === "image") return "image";
-  if (value.type === "audio") return "audio";
-
-  return "general";
-};
-
 const shouldIncludeFileCategory = (
   category: BackupFileCategory,
   selection: BackupSelection,
@@ -177,24 +148,18 @@ const recursivelyRewriteChatMediaIds = (
     return value;
   }
 
+  if (value instanceof Blob) return value;
   const cloned: UnknownRecord = { ...value };
 
-  if (Array.isArray(cloned.imageFileIds)) {
-    cloned.imageFileIds = cloned.imageFileIds.map((id) => {
-      if (typeof id !== "string") {
-        return id;
-      }
-      return fileIdMap.get(id) ?? id;
-    });
-  }
-
-  if (Array.isArray(cloned.audioFileIds)) {
-    cloned.audioFileIds = cloned.audioFileIds.map((id) => {
-      if (typeof id !== "string") {
-        return id;
-      }
-      return fileIdMap.get(id) ?? id;
-    });
+  // Archive IDs are local to the exporter. Missing files cannot bind to this device.
+  for (const field of ["imageFileIds", "audioFileIds"]) {
+    const ids = cloned[field];
+    if (Array.isArray(ids)) {
+      cloned[field] = ids.flatMap((id) => {
+        const mapped = typeof id === "string" ? fileIdMap.get(id) : undefined;
+        return mapped ? [mapped] : [];
+      });
+    }
   }
 
   Object.keys(cloned).forEach((key) => {
@@ -270,36 +235,36 @@ class AppDataBackupService {
   async exportToZip(selection?: Partial<BackupSelection>): Promise<Blob> {
     const effectiveSelection = this.normalizeSelection(selection);
 
-    const [configRaw, settingsRaw, dataRaw, chatsRaw, filesRaw] =
-      await Promise.all([
-        storageServiceProxy.configGetAll(),
-        storageServiceProxy.settingsGetAll(),
-        storageServiceProxy.dataGetAll(),
-        storageServiceProxy.chatGetAll(),
-        storageServiceProxy.filesGetAll(),
-      ]);
+    const [configRaw, settingsRaw, dataRaw, chatsRaw] = await Promise.all([
+      effectiveSelection.config ? storageServiceProxy.configGetAll() : {},
+      effectiveSelection.settings ? storageServiceProxy.settingsGetAll() : {},
+      effectiveSelection.data ? storageServiceProxy.dataGetAll() : {},
+      effectiveSelection.chats ? storageServiceProxy.chatGetAll() : {},
+    ]);
 
     const config = isRecord(configRaw) ? configRaw : {};
     const settings = isRecord(settingsRaw) ? settingsRaw : {};
     const data = isRecord(dataRaw) ? dataRaw : {};
     const chats = isRecord(chatsRaw) ? chatsRaw : {};
-    const files = isRecord(filesRaw) ? filesRaw : {};
 
     const serializedFiles: Record<
       string,
       { category: BackupFileCategory; data: unknown }
     > = {};
-    for (const [fileId, fileData] of Object.entries(files)) {
-      const category = detectFileCategory(fileId, fileData);
-      if (!shouldIncludeFileCategory(category, effectiveSelection)) {
-        continue;
+    for (const category of categories) {
+      if (!shouldIncludeFileCategory(category, effectiveSelection)) continue;
+      const entries =
+        await storageServiceProxy.filesGetMetadataByCategory(category);
+      if (!isRecord(entries)) throw Error("Could not list backup files");
+      for (const fileId of Object.keys(entries)) {
+        const fileData = await storageServiceProxy.fileLoad(fileId);
+        if (fileData == null) throw Error("File removed during backup");
+        serializedFiles[fileId] = {
+          category,
+          data: await this.serializeValue(fileData),
+        };
       }
-      serializedFiles[fileId] = {
-        category,
-        data: await this.serializeValue(fileData),
-      };
     }
-
     const serializedData: Record<string, unknown> = {};
     if (effectiveSelection.data) {
       for (const [key, value] of Object.entries(data)) {
@@ -381,7 +346,8 @@ class AppDataBackupService {
         const deserialized = this.deserializeValue(entry.data);
         const newFileId = generateImportedId(category);
         await storageServiceProxy.fileSave(newFileId, deserialized, category);
-        fileIdMap.set(oldFileId, newFileId);
+        if (category === "image" || category === "audio")
+          fileIdMap.set(oldFileId, newFileId);
       }
     }
 

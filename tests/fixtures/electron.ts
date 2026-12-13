@@ -1,3 +1,5 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { test as base, expect } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
 import { _electron as electron } from "playwright";
@@ -43,25 +45,18 @@ const electronEnv = {
 const waitForMainWindow = async (
   electronApp: ElectronApplication,
 ): Promise<Page> => {
-  const existingMainWindow = electronApp
-    .windows()
-    .find((windowPage) => !windowPage.url().includes("?window=input"));
-
-  if (existingMainWindow) {
-    await existingMainWindow.waitForLoadState("domcontentloaded");
-    return existingMainWindow;
-  }
-
-  const firstWindow = await electronApp.firstWindow();
-  await firstWindow.waitForLoadState("domcontentloaded");
-
-  if (!firstWindow.url().includes("?window=input")) {
-    return firstWindow;
-  }
-
-  const nextWindow = await electronApp.waitForEvent("window");
-  await nextWindow.waitForLoadState("domcontentloaded");
-  return nextWindow;
+  const main = () =>
+    electronApp
+      .windows()
+      .find(
+        (page) =>
+          page.url().includes("/electron/index.html") &&
+          !page.url().includes("?window=input"),
+      );
+  await expect.poll(() => Boolean(main()), { timeout: 20000 }).toBe(true);
+  const page = main()!;
+  await page.waitForLoadState("domcontentloaded");
+  return page;
 };
 
 const waitForInputWindow = async (
@@ -93,32 +88,42 @@ const withElectronDefaults = (
 
 export const test = base.extend<ElectronFixtures>({
   electronApp: async ({}, use) => {
-    const electronApp = await electron.launch({
-      args: [desktopMainPath],
-      env: electronEnv,
-    });
-
+    const directory = await mkdtemp(path.join(tmpdir(), "vassist-ui-"));
     try {
-      await use(electronApp);
-    } finally {
-      const electronProcess = electronApp.process();
+      const electronApp = await electron.launch({
+        args: ["--user-data-dir=" + directory, desktopMainPath],
+        env: electronEnv,
+      });
 
       try {
-        await electronApp.evaluate(({ app }) => {
-          (app as { isQuitting?: boolean }).isQuitting = true;
-          app.quit();
-        });
-      } catch {
-        // Fall through to the normal Playwright shutdown path.
-      }
-
-      try {
-        await electronApp.close();
+        await use(electronApp);
       } finally {
-        if (electronProcess && !electronProcess.killed) {
-          electronProcess.kill();
+        const electronProcess = electronApp.process();
+
+        try {
+          await electronApp.evaluate(({ app }) => {
+            (app as { isQuitting?: boolean }).isQuitting = true;
+            app.quit();
+          });
+        } catch {
+          // Fall through to the normal Playwright shutdown path.
+        }
+
+        try {
+          await electronApp.close();
+        } finally {
+          if (electronProcess && !electronProcess.killed) {
+            electronProcess.kill();
+          }
         }
       }
+    } finally {
+      await rm(directory, {
+        recursive: true,
+        force: true,
+        maxRetries: 5,
+        retryDelay: 200,
+      });
     }
   },
 
@@ -151,8 +156,11 @@ export const test = base.extend<ElectronFixtures>({
   },
 
   inputWindow: async ({ electronApp, page }, use) => {
-    await expect(page).toBeTruthy();
-    const inputWindow = await waitForInputWindow(electronApp);
+    // The app window owns its composer. Only detached layouts create an input window.
+    const inputWindow =
+      new URL(page.url()).searchParams.get("desktop-mode") === "app"
+        ? page
+        : await waitForInputWindow(electronApp);
     await use(inputWindow);
   },
 

@@ -10,13 +10,12 @@ import {
   isAIProvider,
   isRemoteAIProvider,
 } from "../../config/aiConfig";
+import { RendererSpeechOutput } from "../../services/audio/RendererSpeechOutput";
 import { readContextUsage } from "../../types/contextUsage";
 import { dispatchOpenSettingsCommand } from "../../embed/hostCommands";
 import { getAIContextSettingsTarget } from "../../embed/settingsPolicy";
 import {
-  sendChatMessage,
-  regenerateChatResponse,
-  sendVoiceChatMessage,
+  executeGeneration,
   getSystemPromptFromConfig,
   type AIServiceLike,
   type TTSServiceLike,
@@ -340,7 +339,6 @@ const ChatController = ({
   const modelConnection = useRef({ key: "", revision: 0 });
   const chatInputRef = useRef<HTMLElement | null>(null);
   const androidChatOptionsRef = useRef<HTMLDivElement | null>(null);
-  const streamAbortControllerRef = useRef<AbortController | null>(null); // Track current stream to allow cancellation
   const hasAutoOpenedAndroidChatRef = useRef(false);
   const hasAutoOpenedNormalChatRef = useRef(false);
   const inputWindowSttRecordingRef = useRef(false);
@@ -378,13 +376,8 @@ const ChatController = ({
   } = useChatActions();
   const _isVoiceMode = useIsVoiceMode();
   const { setIsVoiceMode, setIsSpeaking } = usePlaybackActions();
-  const {
-    setIsSettingsPanelOpen,
-    setIsQuickPanelOpen,
-    setIsHistoryPanelOpen,
-    regenerateWithStreamingRef,
-    editWithStreamingRef,
-  } = useToolingActions();
+  const { setIsSettingsPanelOpen, setIsQuickPanelOpen, setIsHistoryPanelOpen } =
+    useToolingActions();
   const previousChatOpenRef = useRef(false);
   const seenMessageIdsRef = useRef<Set<string>>(
     new Set(chatMessages.map((message) => message.id)),
@@ -652,49 +645,6 @@ const ChatController = ({
 
   useDesktopWindowResize(null, { disabled: avatarOnly });
 
-  /**
-   * Handles AI response in voice mode.
-   * Gets AI response and speaks it through VoiceConversationService.
-   */
-  const executeVoiceMessage = useCallback(
-    (text: string, images: string[] | null) =>
-      sendVoiceChatMessage(
-        {
-          chatSession,
-          chatService,
-          streamAbortControllerRef,
-          aiService,
-          ttsService,
-          storageService,
-          documentInteractionService,
-          getSystemPromptFromConfig,
-          canUseAssistant,
-          triggerAssistantAction,
-          idleAssistant,
-          setChatMessages,
-          setIsProcessing,
-          getErrorMessage,
-          voiceConversationService,
-          setAssistantState,
-          appStore,
-          historyService,
-        },
-        text,
-        images,
-      ),
-    [
-      chatSession,
-      chatService,
-      canUseAssistant,
-      triggerAssistantAction,
-      idleAssistant,
-      setChatMessages,
-      setIsProcessing,
-      setAssistantState,
-      appStore,
-      historyService,
-    ],
-  );
   const handleVoiceTranscription = useCallback(
     async (
       text: string,
@@ -745,9 +695,9 @@ const ChatController = ({
         return;
       }
 
-      await executeVoiceMessage(text, images);
+      await chatSession.execute({ type: "send", input: "voice", text, images });
     },
-    [executeVoiceMessage, api, chatSession, usesSeparateInputWindow],
+    [api, chatSession, usesSeparateInputWindow],
   );
 
   const handleVoiceModeChange = useCallback(
@@ -1169,50 +1119,6 @@ const ChatController = ({
   }, [api]);
 
   /**
-   * Abort streaming when chat is closed to stop TTS generation
-   */
-  useEffect(() => {
-    if (!isChatContainerVisible && streamAbortControllerRef.current) {
-      Logger.log(
-        "ChatController",
-        "Chat closed, aborting TTS generation stream",
-      );
-      streamAbortControllerRef.current.abort();
-      streamAbortControllerRef.current = null;
-      ttsService.stopPlayback();
-    }
-  }, [isChatContainerVisible]);
-
-  /**
-   * Listen for stop generation event (from stop button, shortcuts, etc.)
-   */
-  useEffect(() => {
-    const handleAbortGeneration = () => {
-      if (streamAbortControllerRef.current) {
-        Logger.log(
-          "ChatController",
-          "Stop generation event received, aborting TTS stream",
-        );
-        streamAbortControllerRef.current.abort();
-        streamAbortControllerRef.current = null;
-        ttsService.stopPlayback();
-      }
-    };
-
-    window.addEventListener("abortTTSGeneration", handleAbortGeneration);
-
-    return () => {
-      window.removeEventListener("abortTTSGeneration", handleAbortGeneration);
-    };
-  }, []);
-
-  /**
-   * Get system prompt from AI config based on provider and prompt type
-   * @param {Object} aiConfig - AI configuration object
-   * @returns {string} System prompt text
-   */
-
-  /**
    * Handles the assistant control dock click to toggle chat visibility.
    */
   const handleAssistantControlClick = useCallback(() => {
@@ -1453,9 +1359,9 @@ const ChatController = ({
   const responseDependencies = {
     chatSession,
     chatService,
-    streamAbortControllerRef,
     aiService,
     ttsService,
+    speechOutput: new RendererSpeechOutput(ttsService, chatSession),
     storageService,
     documentInteractionService,
     getSystemPromptFromConfig,
@@ -1469,35 +1375,20 @@ const ChatController = ({
     setAssistantState,
   };
 
-  /**
-   * Handles text message submission.
-   *
-   * @param {string} message - User message
-   * @param {Array} images - Image attachments
-   * @param {Array} audios - Audio attachments
-   */
-  const executeMessageSend = (
-    message: string,
-    images: string[] | null = null,
-    audios: string[] | null = null,
-  ) =>
-    sendChatMessage(
-      {
-        ...responseDependencies,
-        appStore,
-        historyService,
-      },
-      message,
-      images,
-      audios,
-    );
-  const latestSender = useRef(executeMessageSend);
+  const generationDependencies = {
+    ...responseDependencies,
+    appStore,
+    historyService,
+  };
+  const latestDependencies = useRef(generationDependencies);
   useEffect(() => {
-    latestSender.current = executeMessageSend;
+    latestDependencies.current = generationDependencies;
   });
   useEffect(
     () =>
-      chatSession.registerSender((...args) => latestSender.current(...args)),
+      chatSession.registerGenerationHandler((command) =>
+        executeGeneration(latestDependencies.current, command),
+      ),
     [chatSession],
   );
   const handleMessageSend = (
@@ -1958,21 +1849,6 @@ const ChatController = ({
     },
     [],
   );
-
-  /**
-   * Handles streaming regeneration (called by AppContext).
-   */
-  const handleRegenerateWithStreaming = () =>
-    regenerateChatResponse(responseDependencies);
-
-  useEffect(() => {
-    if (regenerateWithStreamingRef) {
-      regenerateWithStreamingRef.current = handleRegenerateWithStreaming;
-    }
-    if (editWithStreamingRef) {
-      editWithStreamingRef.current = handleRegenerateWithStreaming;
-    }
-  });
 
   return (
     <>

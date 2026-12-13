@@ -374,7 +374,7 @@ export const DefaultAIConfig = {
   // Generic decision API configuration. This is a platform capability and is
   // deliberately independent from the existing provider routing settings.
   decision: {
-    enabled: false,
+    enabled: false as boolean,
     provider: (isDesktopMode ? "desktop-local" : "remote") as DecisionProvider,
     backend: "auto" as DecisionBackend,
     runtimeChannel: "pinned" as DecisionRuntimeChannel,
@@ -506,7 +506,7 @@ export const DefaultAIConfig = {
     llmBackend: "auto",
     selectedBackendProfileId: "",
     endpoint: DESKTOP_LOCAL_SERVER.baseUrl,
-    model: "qwen3:0.6b", // Default model name
+    model: "",
     customModelsPath: null,
     shareOnNetwork: false,
     serverPort: DEFAULT_SERVICE_PORTS.server,

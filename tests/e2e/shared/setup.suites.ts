@@ -55,24 +55,31 @@ export const registerSetupWizardSuite = (
       ).toHaveAttribute("aria-checked", "false");
 
       await goToNextSetupStep(page);
-      await expectSetupStep(page, 3, "AI Configuration");
+      const offset = platform === "electron" ? 1 : 0;
+      if (offset) {
+        await expectSetupStep(page, 3, "Background");
+        await goToNextSetupStep(page);
+      }
+      await expectSetupStep(page, 3 + offset, "AI Configuration");
       await selectSetupProvider(
         page,
         platform === "electron" ? "desktop-local" : "chrome-ai",
       );
       await expect(
         page.getByText(
-          platform === "electron" ? "Desktop Local AI" : "Chrome Built-in AI",
+          platform === "electron" ? "Desktop Local" : "Chrome Built-in AI",
         ),
       ).toBeVisible();
 
       await goToNextSetupStep(page);
-      await expectSetupStep(page, 4, "Voice");
+      await expectSetupStep(page, 4 + offset, "Text-to-Speech");
       await page
         .locator('[data-testid="provider-option-disabled"]')
         .first()
         .click();
       await expect(page.getByText("Text-to-Speech Disabled")).toBeVisible();
+      await goToNextSetupStep(page);
+      await expectSetupStep(page, 5 + offset, "Speech-to-Text");
       await page
         .locator('[data-testid="provider-option-disabled"]')
         .last()
@@ -80,11 +87,27 @@ export const registerSetupWizardSuite = (
       await expect(page.getByText("Speech-to-Text Disabled")).toBeVisible();
 
       await goToNextSetupStep(page);
-      await expectSetupStep(page, 5, "AI+ Features");
+      await expectSetupStep(page, 6 + offset, "AI+ Features");
       await page.getByTestId("setup-next-button").click();
 
       await expect(page.getByTestId("setup-wizard")).toBeHidden();
       await expect(page.getByTestId("chat-button")).toBeVisible();
+      if (platform === "electron") {
+        await expect
+          .poll(() =>
+            page.evaluate(async () => {
+              const reply = await Reflect.get(
+                globalThis,
+                "electron",
+              ).profileSettings({ op: "read" });
+              return reply.values?.setupState?.setupCompleted;
+            }),
+          )
+          .toBe(true);
+        await page.reload();
+        await expect(page.getByTestId("chat-button")).toBeVisible();
+        await expect(page.getByTestId("setup-wizard")).toBeHidden();
+      }
     });
 
     test(`@${platform} exercises the AI provider choices in setup`, async ({

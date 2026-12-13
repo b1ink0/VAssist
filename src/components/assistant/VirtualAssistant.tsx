@@ -262,11 +262,12 @@ const VirtualAssistant = forwardRef<AssistantHandle, VirtualAssistantProps>(
         // Initialize TTS Service with BVMD converter and animation callback
         TTSServiceProxy.initializeBVMDConverter(scene);
 
-        emotePlayerService.setAnimationManager(manager);
-        Logger.log(
-          "VirtualAssistant",
-          "EmotePlayerService connected to AnimationManager",
-        );
+        if (!isPreview) {
+          emotePlayerService.setAnimationManager(manager);
+          scene.onDisposeObservable.addOnce(() => {
+            emotePlayerService.detachAnimationManager(manager);
+          });
+        }
 
         // Call onReady callback if provided
         if (onReady) {
@@ -281,7 +282,7 @@ const VirtualAssistant = forwardRef<AssistantHandle, VirtualAssistantProps>(
           });
         }
       },
-      [onReady],
+      [isPreview, onReady],
     );
 
     useEffect(() => {

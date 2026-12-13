@@ -539,7 +539,7 @@ class ModelStorageService {
    */
   async getTotalStorageSize(): Promise<number> {
     try {
-      const allModels = await this.getAllModels();
+      const allModels = await this.getModelsList();
       let totalSize = 0;
 
       for (const model of allModels) {

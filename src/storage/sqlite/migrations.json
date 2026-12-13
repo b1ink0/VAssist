@@ -1,0 +1,59 @@
+{
+  "catalog": [
+    {
+      "id": "001_catalog",
+      "statements": [
+        "CREATE TABLE assets (id TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, fields TEXT NOT NULL)",
+        "CREATE INDEX assets_kind ON assets(kind, id)",
+        "CREATE TABLE components (asset TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE, role TEXT NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL, mime TEXT NOT NULL, PRIMARY KEY (asset,role))",
+        "CREATE INDEX component_hash ON components(hash)",
+        "CREATE TABLE records (domain TEXT NOT NULL, key TEXT NOT NULL, payload TEXT NOT NULL, category TEXT, expires TEXT, PRIMARY KEY(domain,key))",
+        "CREATE INDEX record_categories ON records(domain,category,key)",
+        "CREATE INDEX record_expiry ON records(domain,expires)"
+      ]
+    },
+    {
+      "id": "002_chat_nodes",
+      "statements": [
+        "CREATE TABLE chat_heads (chat TEXT PRIMARY KEY NOT NULL, revision TEXT NOT NULL, updated TEXT NOT NULL, summary TEXT NOT NULL)",
+        "CREATE INDEX chat_history ON chat_heads(updated DESC,chat)",
+        "CREATE TABLE chat_commits (sequence INTEGER PRIMARY KEY AUTOINCREMENT, chat TEXT NOT NULL REFERENCES chat_heads(chat) ON DELETE CASCADE, operation TEXT NOT NULL, digest TEXT NOT NULL, UNIQUE(chat,operation))",
+        "CREATE TABLE chat_nodes (chat TEXT NOT NULL REFERENCES chat_heads(chat) ON DELETE CASCADE, key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(chat,key))",
+        "CREATE TRIGGER delete_chat AFTER DELETE ON records WHEN OLD.domain='chat' BEGIN DELETE FROM chat_heads WHERE chat=OLD.key; END"
+      ]
+    },
+    {
+      "id": "003_pending_attachments",
+      "statements": [
+        "CREATE TABLE pending_attachments (asset TEXT PRIMARY KEY NOT NULL REFERENCES assets(id) ON DELETE CASCADE, chat TEXT NOT NULL, operation TEXT NOT NULL, session TEXT NOT NULL)",
+        "CREATE INDEX pending_chat_operation ON pending_attachments(chat,operation)",
+        "CREATE TRIGGER publish_attachments AFTER INSERT ON chat_commits BEGIN DELETE FROM pending_attachments WHERE chat=NEW.chat AND operation=NEW.operation; END"
+      ]
+    },
+    {
+      "id": "004_attachment_owners",
+      "statements": [
+        "CREATE TABLE attachment_owners (chat TEXT NOT NULL REFERENCES chat_heads(chat) ON DELETE CASCADE, node TEXT NOT NULL, asset TEXT NOT NULL REFERENCES assets(id) ON DELETE RESTRICT, PRIMARY KEY(chat,node,asset))",
+        "CREATE INDEX attachment_by_asset ON attachment_owners(asset)",
+        "CREATE TABLE released_attachments (asset TEXT PRIMARY KEY NOT NULL)",
+        "CREATE TRIGGER release_attachment AFTER DELETE ON attachment_owners BEGIN INSERT OR IGNORE INTO released_attachments(asset) VALUES(OLD.asset); END"
+      ]
+    }
+  ],
+  "startup": [
+    {
+      "id": "001_startup",
+      "statements": [
+        "CREATE TABLE IF NOT EXISTS startup (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, version INTEGER NOT NULL, intent BLOB NOT NULL)"
+      ]
+    }
+  ],
+  "profile": [
+    {
+      "id": "001_profile",
+      "statements": [
+        "CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL, payload BLOB NOT NULL)"
+      ]
+    }
+  ]
+}

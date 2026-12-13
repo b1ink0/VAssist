@@ -340,13 +340,12 @@ class MotionStorageService {
    */
   async getMotionsByCategory(animCategory: string): Promise<MotionWithId[]> {
     try {
-      const allMotions = await this.getAllMotions();
-      const categoryMotions = allMotions.filter(
-        (motion) =>
-          motion.animationCategories &&
-          motion.animationCategories.includes(animCategory),
-      );
-
+      const categoryMotions: MotionWithId[] = [];
+      for (const { id, animationCategories } of await this.getMotionsList()) {
+        if (!animationCategories.includes(animCategory)) continue;
+        const motion = await this.getMotion(id);
+        if (motion) categoryMotions.push({ ...motion, id });
+      }
       Logger.log(
         "MotionStorage",
         `Retrieved ${categoryMotions.length} motions for category: ${animCategory}`,
@@ -602,7 +601,7 @@ class MotionStorageService {
    */
   async getTotalStorageSize(): Promise<number> {
     try {
-      const allMotions = await this.getAllMotions();
+      const allMotions = await this.getMotionsList();
       let totalSize = 0;
 
       for (const motion of allMotions) {

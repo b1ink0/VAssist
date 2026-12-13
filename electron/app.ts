@@ -6,6 +6,7 @@
 import {
   app,
   BrowserWindow,
+  safeStorage,
   ipcMain,
   screen,
   Tray,
@@ -18,6 +19,9 @@ import {
   dialog,
   shell,
 } from "electron";
+import { createHash } from "node:crypto";
+import { WorkerClient } from "./main/storage/WorkerClient";
+import type { ProfileCommand } from "../src/storage/profile/settings";
 import { fileURLToPath } from "url";
 import { createRequire } from "module";
 import path from "path";
@@ -318,7 +322,8 @@ registerLLMHandlers({
   llmBackendManager,
 });
 
-app.whenReady().then(() => {
+let closeCatalog: (() => Promise<void>) | undefined;
+app.whenReady().then(async () => {
   setupDesktopPermissions({
     session,
     desktopCapturer,
@@ -336,6 +341,57 @@ app.whenReady().then(() => {
     trayShortcutsManager.createTray();
   }
   desktopToolbar?.registerIPCHandlers(ipcMain);
+  const directory = devServerUrl
+    ? path.join(
+        app.getPath("userData"),
+        "dev-profiles",
+        createHash("sha256").update(new URL(devServerUrl).origin).digest("hex"),
+      )
+    : app.getPath("userData");
+  const { StartupStore, startFromProfile } =
+    await import("./main/storage/StartupStore");
+  let profile: InstanceType<typeof StartupStore> | undefined;
+  const checkProfileFrame = (event: Electron.IpcMainInvokeEvent) => {
+    const frame = event.senderFrame;
+    const expected = devServerUrl
+      ? new URL("/electron/index.html", devServerUrl).href
+      : "app://./electron/index.html";
+    if (
+      !frame ||
+      frame !== event.sender.mainFrame ||
+      frame.url.split(/[?#]/)[0] !== expected ||
+      ![state.mainWindow, state.avatarWindow, state.inputWindow].some(
+        (w) => w?.webContents === event.sender,
+      )
+    )
+      throw Error("Untrusted profile request");
+  };
+  const catalog = new WorkerClient(
+    path.join(directory, "assets"),
+    path.join(__dirname, "storageWorker.js"),
+  );
+  closeCatalog = () => catalog.close();
+  ipcMain.handle("profile:catalog", (event, request, bytes) => {
+    checkProfileFrame(event);
+    return catalog.send(request, bytes);
+  });
+  ipcMain.handle("profile:settings", (event, command: ProfileCommand) => {
+    checkProfileFrame(event);
+    profile ??= new StartupStore(directory, safeStorage);
+    return profile.handle(command);
+  });
+  app.once("will-quit", () => profile?.close());
+  try {
+    fs.mkdirSync(directory, { recursive: true });
+    await startFromProfile(
+      directory,
+      safeStorage,
+      (backend) => llmBackendManager.getStatus({ backend }).selectedInstalled,
+      localServerManager.bootstrap,
+    );
+  } catch {
+    console.error("[Server] Could not read native startup settings");
+  }
   windowManager.createMainWindow();
 
   app.on("activate", () => {
@@ -372,6 +428,14 @@ app.on("before-quit", (event) => {
             error,
           );
         })
-        .finally(() => app.quit()),
+        .finally(async () => {
+          try {
+            await closeCatalog?.();
+          } catch (error) {
+            console.error("Storage shutdown failed", error);
+          } finally {
+            app.quit();
+          }
+        }),
     );
 });

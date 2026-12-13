@@ -17,6 +17,8 @@ export {
   setDefaultStorageAdapter,
   type StorageAdapterSelection,
 } from "./StorageAdapterRegistry";
+export type { AssetSource } from "./files/Source";
+export type { StorageBindings, FilesNamespace } from "./StorageManager";
 export { createStorageManager } from "./StorageManager";
 export {
   DexieStorageAdapter,

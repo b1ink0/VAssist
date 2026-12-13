@@ -27,7 +27,5 @@ export const useToolingActions = () =>
       switchToBranch: state.switchToBranch,
       previousBranch: state.previousBranch,
       nextBranch: state.nextBranch,
-      regenerateWithStreamingRef: state.regenerateWithStreamingRef,
-      editWithStreamingRef: state.editWithStreamingRef,
     })),
   );

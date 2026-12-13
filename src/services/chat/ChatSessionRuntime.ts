@@ -1,8 +1,10 @@
+import type { GenerationCheckpoint } from "./GenerationRunner";
 import type { AppStore, AppStoreState } from "../../stores/createAppStore";
 
 export type ChatCommand =
   | {
       type: "send";
+      input?: "voice" | "text";
       text: string;
       images?: string[] | null;
       audios?: string[] | null;
@@ -12,7 +14,13 @@ export type ChatCommand =
   | { type: "stop" }
   | { type: "speak"; messageId: string }
   | { type: "temporary"; enabled: boolean }
-  | { type: "edit"; messageId: string; text: string }
+  | {
+      type: "edit";
+      messageId: string;
+      text: string;
+      images?: string[] | null;
+      audios?: string[] | null;
+    }
   | { type: "regenerate"; messageId: string }
   | { type: "previous" | "next"; messageId: string }
   | { type: "branch"; parentId: string; index: number };
@@ -36,15 +44,14 @@ export interface ChatSpeechChunk {
   sessionId: string;
 }
 
+export type GenerationCommand = Extract<
+  ChatCommand,
+  { type: "send" | "edit" | "regenerate" }
+>;
+
 /** One command owner per application store. Paired views never run a second pipeline. */
 export class ChatSessionRuntime {
-  private send:
-    | ((
-        text: string,
-        images: string[] | null,
-        audios: string[] | null,
-      ) => Promise<void>)
-    | undefined;
+  private generate?: (command: GenerationCommand) => Promise<void>;
   private remote?: (command: ChatCommand) => Promise<void>;
   private pending: symbol | undefined;
   private navigation = Promise.resolve();
@@ -137,10 +144,12 @@ export class ChatSessionRuntime {
     });
   }
 
-  registerSender(sender: NonNullable<ChatSessionRuntime["send"]>): () => void {
-    this.send = sender;
+  registerGenerationHandler(
+    sender: NonNullable<ChatSessionRuntime["generate"]>,
+  ): () => void {
+    this.generate = sender;
     return () => {
-      if (this.send === sender) this.send = undefined;
+      if (this.generate === sender) delete this.generate;
     };
   }
 
@@ -152,9 +161,8 @@ export class ChatSessionRuntime {
     return !!this.remote;
   }
 
-  beginVoice(): void {
-    this.cancel();
-    this.audioOwner = "local";
+  checkpoint(phase: GenerationCheckpoint) {
+    return this.store.getState().saveCurrentChat(phase);
   }
 
   /** A conversation change invalidates every delayed stream and thinking callback. */
@@ -253,7 +261,11 @@ export class ChatSessionRuntime {
       await this.speak(index, state.chatMessages[index]!.content);
       return;
     }
-    if (this.pending || state.isProcessing)
+    const voice =
+      command.type === "send" &&
+      command.input === "voice" &&
+      audioOwner === "local";
+    if (!voice && (this.pending || state.isProcessing))
       throw new Error("Wait for the response to finish or stop it first.");
     this.cancel();
     this.audioOwner = audioOwner;
@@ -262,19 +274,16 @@ export class ChatSessionRuntime {
     try {
       switch (command.type) {
         case "send":
-          if (!this.send) throw new Error("The chat session is not ready yet.");
-          state.openChat();
-          await this.send(
-            command.text,
-            command.images ?? null,
-            command.audios ?? null,
-          );
-          break;
         case "edit":
-          await state.editUserMessage(command.messageId, command.text);
-          break;
         case "regenerate":
-          await state.regenerateAIMessage(command.messageId);
+          if (!this.generate)
+            throw new Error("The chat session is not ready yet.");
+          if (command.type === "send" && !voice) state.openChat();
+          await this.generate(
+            command.type === "send"
+              ? { ...command, input: voice ? "voice" : "text" }
+              : command,
+          );
           break;
         case "previous":
           state.previousBranch(command.messageId);

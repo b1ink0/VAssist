@@ -1,3 +1,4 @@
+import type { GenerationCheckpoint } from "../services/chat/GenerationRunner";
 import type * as React from "react";
 import type { SettingsPageId } from "../config/settingsNavigation";
 import { createStore } from "zustand/vanilla";
@@ -102,12 +103,6 @@ export interface AppStoreState {
   showModelLoadingOverlay: boolean;
   savedModelPosition: SavedModelPositionLike | null;
   sceneKey: number;
-  regenerateWithStreamingRef: React.MutableRefObject<
-    (() => Promise<void>) | null
-  >;
-  editWithStreamingRef: React.MutableRefObject<
-    ((messageId: string) => Promise<void>) | null
-  >;
   handleAssistantReady: (payload: {
     animationManager: object | null;
     positionManager: AppPositionManager | null;
@@ -154,7 +149,9 @@ export interface AppStoreState {
   toggleChat: () => void;
   openChat: () => void;
   closeChat: () => void;
-  saveCurrentChat: () => Promise<string | null>;
+  saveCurrentChat: (
+    phase?: GenerationCheckpoint | "response",
+  ) => Promise<string | null>;
   clearChat: () => Promise<void>;
   stopGeneration: () => void;
   loadChatFromHistory: (chatData: ChatHistorySelection) => Promise<void>;
@@ -243,18 +240,6 @@ export const toChatMessageItems = (
     return base;
   });
 
-const toAIConversation = (messages: ChatMessageItem[]) =>
-  messages.map((message) => ({
-    role: message.role as ChatRole,
-    content: message.content,
-    ...(message.images && message.images.length > 0
-      ? { images: message.images }
-      : {}),
-    ...(message.audios && message.audios.length > 0
-      ? { audios: message.audios }
-      : {}),
-  }));
-
 const toChatMessageInputsFromHistory = (
   messages: HistoryMessage[],
 ): ChatMessageInput[] =>
@@ -285,21 +270,9 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
   const positionManagerRef = {
     current: null,
   } as React.MutableRefObject<AppPositionManager | null>;
-  const regenerateWithStreamingRef = {
-    current: null,
-  } as React.MutableRefObject<(() => Promise<void>) | null>;
-  const editWithStreamingRef = {
-    current: null,
-  } as React.MutableRefObject<((messageId: string) => Promise<void>) | null>;
-
   return createStore<AppStoreState>()(
     devtools(
       (set, get, store) => {
-        const buildHistoryChatServiceAdapter = () => ({
-          exportTree: () => chatService.exportTree(),
-          getMessages: () => chatService.getMessages(),
-        });
-
         const persistCurrentChatState = async (
           state: Pick<
             AppStoreState,
@@ -310,7 +283,10 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
           if (
             state.chatMessages.length === 0 ||
             state.isTempChat ||
-            state.isProcessing
+            (state.isProcessing &&
+              reason !== "accepted" &&
+              reason !== "draft" &&
+              reason !== "terminal")
           ) {
             return null;
           }
@@ -329,7 +305,11 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
 
           await historyService.saveChat({
             chatId,
-            chatService: buildHistoryChatServiceAdapter(),
+            deferTitle:
+              reason === "accepted" ||
+              reason === "draft" ||
+              reason === "terminal",
+            chatService,
             messages: state.chatMessages,
             isTemp: false,
             metadata: {
@@ -424,8 +404,6 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
           showModelLoadingOverlay: false,
           savedModelPosition: null,
           sceneKey: 0,
-          regenerateWithStreamingRef,
-          editWithStreamingRef,
           handleAssistantReady: ({
             animationManager: _animationManager,
             positionManager,
@@ -646,6 +624,7 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
           },
           closeChat: () => {
             Logger.log("AppStore", "Close chat");
+            if (get().isProcessing) get().stopGeneration();
             set({
               isChatInputVisible: false,
               isChatContainerVisible: false,
@@ -654,12 +633,11 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
               isHistoryPanelOpen: false,
             });
             TTSServiceProxy.stopPlayback();
-            dispatchWindowEvent("abortTTSGeneration");
           },
-          saveCurrentChat: async () => {
+          saveCurrentChat: async (phase = "response") => {
             const state = get();
             try {
-              return await persistCurrentChatState(state, "response");
+              return await persistCurrentChatState(state, phase);
             } catch (error) {
               if (get().chatMessages === state.chatMessages)
                 scheduleChatAutoSave();
@@ -673,7 +651,6 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
             Logger.log("AppStore", "Clear chat");
             AIServiceProxy.abortRequest();
             TTSServiceProxy.stopPlayback();
-            dispatchWindowEvent("abortTTSGeneration");
             if (!state.isTempChat && state.chatMessages.length > 0)
               void persistCurrentChatState(
                 { ...state, isProcessing: false },
@@ -703,7 +680,6 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
 
             AIServiceProxy.abortRequest();
             TTSServiceProxy.stopPlayback();
-            dispatchWindowEvent("abortTTSGeneration");
 
             const isReady = assistantRef.current?.isReady;
             const idle = assistantRef.current?.idle;
@@ -726,7 +702,6 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
             Logger.log("AppStore", "Stop generation");
             AIServiceProxy.abortRequest();
             TTSServiceProxy.stopPlayback();
-            dispatchWindowEvent("abortTTSGeneration");
 
             if (get().isVoiceMode) {
               VoiceConversationService.interrupt();
@@ -739,7 +714,6 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
             }
 
             set({ isProcessing: false });
-            applyChatSchedule();
           },
           loadChatFromHistory: async ({ chatId }) => {
             const session = getChatSession(store);
@@ -767,8 +741,9 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
               const fullChat = await historyService.loadChat(chatId);
               if (!selection.isCurrent()) return;
 
+              let recovered = false;
               if (fullChat.chatServiceData) {
-                chatService.importTree(fullChat.chatServiceData);
+                recovered = chatService.importTree(fullChat.chatServiceData);
                 set({
                   chatMessages: toChatMessageItems(chatService.getMessages()),
                 });
@@ -789,6 +764,10 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
                 isProcessing: false,
               });
 
+              if (recovered) {
+                await persistCurrentChatState(store.getState(), "terminal");
+                if (!selection.isCurrent()) return;
+              }
               await historyService.markAsTempChat(fullChat.chatId, false);
 
               if (!get().isChatContainerVisible) {
@@ -811,131 +790,21 @@ export const createAppStore = (dependencies: AppStoreDependencies = {}) => {
             set({ chatMessages: messages });
             applyChatSchedule();
           },
-          editUserMessage: async (
+          editUserMessage: (
             messageId,
-            newContent,
-            _newImages = null,
-            _newAudios = null,
-          ) => {
-            getChatSession(store).cancel();
-            AIServiceProxy.abortRequest();
-            const generation = getChatSession(store).generation();
-            Logger.log("AppStore", "Editing user message:", messageId);
-
-            try {
-              const newMessageId = chatService.editMessage(
-                messageId,
-                newContent,
-                null,
-                null,
-              );
-
-              const updatedMessages = toChatMessageItems(
-                chatService.getMessages(),
-              );
-              set({ chatMessages: updatedMessages });
-              applyChatSchedule();
-
-              if (editWithStreamingRef.current) {
-                await editWithStreamingRef.current(newMessageId);
-                if (!generation.isCurrent()) return;
-                await persistCurrentChatState(store.getState(), "edit");
-                return;
-              }
-
-              Logger.warn(
-                "AppStore",
-                "Streaming handler not available, using fallback",
-              );
-
-              const conversationContext = updatedMessages.slice(
-                0,
-                updatedMessages.findIndex(
-                  (message) => message.id === newMessageId,
-                ) + 1,
-              );
-              const aiResponse = await AIServiceProxy.sendMessage(
-                toAIConversation(conversationContext),
-              );
-              if (!generation.isCurrent()) return;
-
-              if (aiResponse?.success && aiResponse?.response) {
-                chatService.addMessage(
-                  "assistant",
-                  aiResponse.response,
-                  null,
-                  null,
-                );
-                set({
-                  chatMessages: toChatMessageItems(chatService.getMessages()),
-                });
-                applyChatSchedule();
-              }
-
-              await persistCurrentChatState(store.getState(), "edit");
-            } catch (error) {
-              Logger.error("AppStore", "Failed to edit message:", error);
-              set({ isProcessing: false });
-              applyChatSchedule();
-              throw error;
-            }
-          },
-          regenerateAIMessage: async (messageId) => {
-            getChatSession(store).cancel();
-            AIServiceProxy.abortRequest();
-            const generation = getChatSession(store).generation();
-            Logger.log("AppStore", "Regenerating AI message:", messageId);
-
-            try {
-              chatService.createRegenerationBranch(messageId);
-              const updatedMessages = toChatMessageItems(
-                chatService.getMessages(),
-              );
-              set({ chatMessages: updatedMessages });
-              applyChatSchedule();
-
-              if (regenerateWithStreamingRef.current) {
-                await regenerateWithStreamingRef.current();
-                if (!generation.isCurrent()) return;
-                await persistCurrentChatState(store.getState(), "regenerate");
-                return;
-              }
-
-              Logger.warn(
-                "AppStore",
-                "Streaming handler not available, using fallback",
-              );
-
-              set({ isProcessing: true });
-              applyChatSchedule();
-              const aiResponse = await AIServiceProxy.sendMessage(
-                toAIConversation(updatedMessages),
-              );
-              if (!generation.isCurrent()) return;
-
-              if (aiResponse?.success && aiResponse?.response) {
-                chatService.addMessage(
-                  "assistant",
-                  aiResponse.response,
-                  null,
-                  null,
-                );
-                set({
-                  chatMessages: toChatMessageItems(chatService.getMessages()),
-                });
-                applyChatSchedule();
-              }
-
-              set({ isProcessing: false });
-              applyChatSchedule();
-              await persistCurrentChatState(store.getState(), "regenerate");
-            } catch (error) {
-              Logger.error("AppStore", "Failed to regenerate message:", error);
-              set({ isProcessing: false });
-              applyChatSchedule();
-              throw error;
-            }
-          },
+            text,
+            images = null,
+            audios = null,
+          ): Promise<void> =>
+            getChatSession(store).execute({
+              type: "edit",
+              messageId,
+              text,
+              images,
+              audios,
+            }),
+          regenerateAIMessage: (messageId): Promise<void> =>
+            getChatSession(store).execute({ type: "regenerate", messageId }),
           switchToBranch: (parentId, branchIndex) => {
             Logger.log(
               "AppStore",

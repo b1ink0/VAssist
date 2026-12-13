@@ -1,5 +1,6 @@
 package com.vassist.app.webview
 
+import com.vassist.app.storage.bridge.ProfileBridge
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
@@ -156,7 +157,7 @@ class RendererWebView(
             request?.url?.let { url ->
                 Log.d(TAG, "Intercepting request: $url")
                 val response = assetLoader.shouldInterceptRequest(url)
-                return addCrossOriginHeaders(response)
+                return addCrossOriginHeaders(ProfileBridge.localResponse(url, response))
             }
             return super.shouldInterceptRequest(view, request)
         }
@@ -252,6 +253,7 @@ class RendererWebView(
     }
 
     init {
+        ProfileBridge.attach(this)
         backgroundMotionBridge = BackgroundMotionBridge(context, this)
         addJavascriptInterface(
             backgroundMotionBridge,

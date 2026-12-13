@@ -483,13 +483,19 @@ export class DesktopXrRepository {
         const changes = record(value);
         const current = record(existing);
         // History renaming must not write a stale copy of the message tree over a live response.
-        return StorageServiceProxy.chatSave(key, {
-          ...current,
-          ...(typeof changes.title === "string"
-            ? { title: changes.title.trim().slice(0, 100) }
-            : {}),
-          updatedAt: new Date().toISOString(),
-        });
+        const prior = record(current.metadata);
+        return StorageServiceProxy.chatSave(
+          key,
+          {
+            ...current,
+            metadata: { ...prior, writeId: crypto.randomUUID() },
+            ...(typeof changes.title === "string"
+              ? { title: changes.title.trim().slice(0, 100) }
+              : {}),
+            updatedAt: new Date().toISOString(),
+          },
+          typeof prior.writeId === "string" ? prior.writeId : null,
+        );
       }
       if (method === "remove") return StorageServiceProxy.chatRemove(key);
     }

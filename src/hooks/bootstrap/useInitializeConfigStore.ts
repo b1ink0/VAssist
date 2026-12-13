@@ -9,12 +9,18 @@ import { useConfigStore } from "../../stores/useConfigStore";
 export function useInitializeConfigStore(
   embedConfig?: ResolvedVAssistEmbedConfig,
 ) {
+  const appliedEmbedConfig = useRef<ResolvedVAssistEmbedConfig | undefined>(
+    undefined,
+  );
   const startedRef = useRef(false);
   const kokoroBootstrapCheckedRef = useRef(false);
   const hydrateConfigStore = useConfigStore(
     (state) => state.hydrateConfigStore,
   );
   const hasHydrated = useConfigStore((state) => state.hasHydrated);
+  const applyEmbedConfig = useConfigStore(
+    (state) => state.applyEmbedConfigToCurrentState,
+  );
   const android = useAndroidApi();
   const safety = useConfigStore(
     (state) => state.aiConfig["android-local"].modelSafety,
@@ -30,13 +36,19 @@ export function useInitializeConfigStore(
   );
 
   useEffect(() => {
-    if (startedRef.current) {
+    if (!hasHydrated) {
+      if (startedRef.current) return;
+      startedRef.current = true;
+      // Hydration applies this exact snapshot before configuring the providers.
+      appliedEmbedConfig.current = embedConfig;
+      void hydrateConfigStore(embedConfig);
       return;
     }
-
-    startedRef.current = true;
-    void hydrateConfigStore(embedConfig);
-  }, [embedConfig, hydrateConfigStore]);
+    if (embedConfig && appliedEmbedConfig.current !== embedConfig) {
+      appliedEmbedConfig.current = embedConfig;
+      void applyEmbedConfig(embedConfig);
+    }
+  }, [applyEmbedConfig, embedConfig, hasHydrated, hydrateConfigStore]);
 
   useEffect(() => {
     if (!hasHydrated) {

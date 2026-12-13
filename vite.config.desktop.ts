@@ -132,7 +132,10 @@ export default defineConfig(({ mode }) => {
       electron({
         main: {
           // Main process entry point
-          entry: "electron/app.ts",
+          entry: {
+            app: "electron/app.ts",
+            storageWorker: "electron/main/storage/worker.ts",
+          },
           onstart(args) {
             if (args.startup) {
               args.startup(["--inspect=5858", "."]);

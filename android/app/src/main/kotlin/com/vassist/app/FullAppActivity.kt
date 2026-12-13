@@ -1,5 +1,6 @@
 package com.vassist.app
 
+import com.vassist.app.storage.bridge.ProfileBridge
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
@@ -171,6 +172,7 @@ class FullAppActivity : ComponentActivity() {
             )
             setBackgroundColor(android.graphics.Color.TRANSPARENT)
         }
+        ProfileBridge.attach(webView)
         backgroundMotionBridge = BackgroundMotionBridge(this, webView)
         webView.addJavascriptInterface(
             backgroundMotionBridge,
@@ -247,7 +249,7 @@ class FullAppActivity : ComponentActivity() {
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 request?.url?.let { url ->
-                    return assetLoader.shouldInterceptRequest(url)
+                    return ProfileBridge.localResponse(url, assetLoader.shouldInterceptRequest(url))
                 }
                 return super.shouldInterceptRequest(view, request)
             }

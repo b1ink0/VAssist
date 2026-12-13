@@ -1,3 +1,7 @@
+import {
+  desktopListenerConfig,
+  desktopProxyPlan,
+} from "../config/desktopProxy";
 import { normalizeModelSafety } from "../config/modelSafety";
 import { create } from "zustand";
 import { devtools } from "zustand/middleware";
@@ -14,12 +18,10 @@ import {
   WriterServiceProxy,
 } from "../services/proxies";
 import {
-  AIProviders,
   type AIConfig,
   DefaultAIConfig,
   DefaultSTTConfig,
   DefaultTTSConfig,
-  STTProviders,
   TTSProviders,
   type STTConfig,
   type TTSConfig,
@@ -1195,26 +1197,14 @@ const syncDesktopServerForProviders = async (
   }
 
   const revision = ++desktopProviderRevision;
-  const llmUsesDesktopLocal = aiConfig?.provider === AIProviders.DESKTOP_LOCAL;
-  const ttsUsesDesktopLocal =
-    ttsConfig?.provider === TTSProviders.DESKTOP_LOCAL;
-  const sttUsesDesktopLocal =
-    sttConfig?.provider === STTProviders.DESKTOP_LOCAL;
-  const toolbar = useConfigStore.getState().uiConfig.toolbar;
-  const toolbarBackend = aiConfig.remoteProfiles.find(
-    ({ id }) => id === toolbar.backendProfileId,
+  const plan = desktopProxyPlan(
+    aiConfig,
+    ttsConfig,
+    sttConfig,
+    useConfigStore.getState().uiConfig.toolbar,
   );
-  const toolbarUsesDesktopLocal =
-    toolbar.enabled && toolbarBackend?.provider === AIProviders.DESKTOP_LOCAL;
-  const needsDesktopProxy =
-    llmUsesDesktopLocal ||
-    toolbarUsesDesktopLocal ||
-    ttsUsesDesktopLocal ||
-    sttUsesDesktopLocal ||
-    (aiConfig.decision.enabled &&
-      aiConfig.decision.provider === "desktop-local");
 
-  if (!needsDesktopProxy) {
+  if (!plan.needed) {
     try {
       await api.server.stop();
       Logger.log(
@@ -1227,26 +1217,17 @@ const syncDesktopServerForProviders = async (
     return;
   }
 
-  const desktopLlmConfig = aiConfig?.["desktop-local"] || {};
-  const desktopSttConfig = sttConfig?.["desktop-local"] || {};
-  const desktopTtsConfig = ttsConfig?.["desktop-local"] || {};
-
   let canStartServer = true;
-  if (
-    llmUsesDesktopLocal &&
-    api?.llm?.getBackendStatus &&
-    desktopLlmConfig.backend &&
-    desktopLlmConfig.backend !== "auto"
-  ) {
+  if (plan.checkBackend && api?.llm?.getBackendStatus) {
     try {
       const backendStatus = (await api.llm.getBackendStatus(
-        desktopLlmConfig.backend,
+        plan.checkBackend,
       )) as DesktopBackendStatus;
       if (backendStatus?.success && !backendStatus.selectedInstalled) {
         canStartServer = false;
         Logger.warn(
           "ConfigStore",
-          `Desktop proxy start deferred: backend ${desktopLlmConfig.backend} is not installed yet`,
+          `Desktop proxy start deferred: backend ${plan.checkBackend} is not installed yet`,
         );
       }
     } catch (error) {
@@ -1264,35 +1245,15 @@ const syncDesktopServerForProviders = async (
   }
 
   try {
-    const result = (await api.server.start({
-      ...desktopLlmConfig,
-      internalPorts: resolveDesktopInternalPorts(
-        desktopLlmConfig.internalPorts,
-      ),
-      llmEngine: (desktopLlmConfig as any).llmEngine,
-      llmBackend: (desktopLlmConfig as any).llmBackend,
-      decisionBackend: aiConfig.decision.backend,
-      decisionContextSize: aiConfig.decision.contextSize,
-      stt: {
-        model: desktopSttConfig.model,
-        language: desktopSttConfig.language,
-        engine: desktopSttConfig.engine,
-      },
-      tts: {
-        enabled: Boolean(ttsConfig?.enabled && ttsUsesDesktopLocal),
-        pytorchBackend: desktopTtsConfig.pytorchBackend || "auto",
-        engine:
-          desktopTtsConfig.engine === "supertonic"
-            ? "supertonic"
-            : "gpt-sovits",
-      },
-    })) as DesktopServerStartResult;
+    const result = (await api.server.start(
+      desktopListenerConfig(aiConfig, ttsConfig, sttConfig),
+    )) as DesktopServerStartResult;
 
     if (result?.success) {
       Logger.log("ConfigStore", "Desktop proxy server started/updated:", {
-        llmUsesDesktopLocal,
-        ttsUsesDesktopLocal,
-        sttUsesDesktopLocal,
+        llmUsesDesktopLocal: plan.llm,
+        ttsUsesDesktopLocal: plan.speech,
+        sttUsesDesktopLocal: plan.transcription,
       });
     } else {
       Logger.error(
@@ -1587,25 +1548,23 @@ export const useConfigStore = create<ConfigStoreState>()(
         let savedSttConfig = DefaultSTTConfig;
 
         try {
-          const savedUiConfig = (await StorageServiceProxy.configLoad(
+          const saved = await StorageServiceProxy.configLoadMultiple([
             "uiConfig",
-          )) as Partial<UIConfig> | null;
-          const mergedUiConfig = normalizeUIConfig(savedUiConfig);
-
+            "aiConfig",
+            "ttsConfig",
+            "sttConfig",
+          ]);
+          const mergedUiConfig = normalizeUIConfig(
+            saved.uiConfig as Partial<UIConfig> | null,
+          );
           savedAiConfig = normalizeAIConfig(
-            (await StorageServiceProxy.configLoad(
-              "aiConfig",
-            )) as Partial<AIConfig> | null,
+            saved.aiConfig as Partial<AIConfig> | null,
           );
           savedTtsConfig = normalizeTTSConfig(
-            (await StorageServiceProxy.configLoad(
-              "ttsConfig",
-            )) as Partial<TTSConfig> | null,
+            saved.ttsConfig as Partial<TTSConfig> | null,
           );
           savedSttConfig = normalizeSTTConfig(
-            (await StorageServiceProxy.configLoad(
-              "sttConfig",
-            )) as Partial<STTConfig> | null,
+            saved.sttConfig as Partial<STTConfig> | null,
           );
 
           const appliedConfigs = applyEmbedConfigToConfigs(

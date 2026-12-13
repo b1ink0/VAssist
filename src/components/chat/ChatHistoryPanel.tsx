@@ -134,7 +134,7 @@ const ChatHistoryPanel = ({
   const loadInitialChats = useCallback(async () => {
     try {
       setIsLoading(true);
-      const initialChats = await chatHistoryService.getAllChats(
+      const initialChats = await chatHistoryService.getHistoryPage(
         HISTORY_PAGE_SIZE,
         0,
       );
@@ -182,7 +182,7 @@ const ChatHistoryPanel = ({
 
     try {
       setIsLoadingMore(true);
-      const moreChats = await chatHistoryService.getAllChats(
+      const moreChats = await chatHistoryService.getHistoryPage(
         HISTORY_LOAD_SIZE,
         displayedChats.length,
       );

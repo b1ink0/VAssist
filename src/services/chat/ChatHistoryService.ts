@@ -13,10 +13,14 @@
  * - Paginated retrieval for infinite scroll
  */
 
+import type { AttachmentWrite } from "../../storage/sqlite/protocol";
+import { ChatConflict } from "../../storage/chat/Conflict";
 import storageServiceProxy from "../proxies/StorageServiceProxy";
-import AIServiceProxy from "../proxies/AIServiceProxy";
+import type AIServiceProxy from "../proxies/AIServiceProxy";
 import type { ChatService as ChatServiceInstance } from "./ChatService";
 import Logger from "../common/LoggerService";
+
+type AttachmentBatch = AttachmentWrite & { ids: string[] };
 
 type ChatMessage = {
   id?: string;
@@ -58,9 +62,18 @@ type ChatRecord = {
   [key: string]: unknown;
 };
 
+type Capture = ReturnType<ChatServiceInstance["captureChanges"]>;
+type WorkingTree = {
+  record: ChatRecord;
+  token: symbol;
+  nodes: Map<string, TreeNode>;
+};
+
 type SaveChatInput = {
+  deferTitle?: boolean;
   chatId?: string;
   chatService?: {
+    captureChanges?: ChatServiceInstance["captureChanges"];
     exportTree: () => TreeData;
     getMessages: () => ChatMessage[];
   } | null;
@@ -138,11 +151,17 @@ export class ChatHistoryService {
       if (this.saves.get(id) === task) this.saves.delete(id);
     }
   }
+  private working: WorkingTree | undefined;
+
+  private evict(chatId: string) {
+    if (this.working?.record.chatId === chatId) this.working = undefined;
+    this.cache.chats.delete(chatId);
+  }
   private cache: {
     chats: Map<string, ChatRecord>;
   };
   private storageProxy: typeof storageServiceProxy;
-  private aiService: typeof AIServiceProxy;
+  private aiService: typeof AIServiceProxy | undefined;
 
   constructor(dependencies: ChatHistoryServiceDependencies = {}) {
     this.cache = {
@@ -150,7 +169,7 @@ export class ChatHistoryService {
     };
     this.storageProxy = dependencies.storageProxy ?? storageServiceProxy;
     // Use proxy in extension mode, direct service in dev mode
-    this.aiService = dependencies.aiService ?? AIServiceProxy;
+    this.aiService = dependencies.aiService;
   }
 
   /**
@@ -168,66 +187,71 @@ export class ChatHistoryService {
   async saveChat(chatData: SaveChatInput): Promise<string> {
     const chatId = chatData.chatId ?? this.generateChatId();
     if (chatData.isTemp) return chatId;
-    const tree = chatData.chatService
-      ? snapshotTree(chatData.chatService.exportTree())
+    const service = chatData.chatService;
+    const base =
+      !this.saves.has(chatId) &&
+      this.working?.record === this.cache.chats.get(chatId)
+        ? this.working
+        : undefined;
+    const capture = service?.captureChanges?.(base?.token);
+    const exported = service?.exportTree();
+    const tree = exported
+      ? capture?.changes && base
+        ? {
+            ...exported,
+            tree: base.record.chatService!.tree!,
+            activePath: [...(exported.activePath ?? [])],
+          }
+        : snapshotTree(exported)
       : null;
     const messages =
-      tree && chatData.chatService
-        ? chatData.chatService.getMessages().map(({ role, content }) => ({
-            role: role ?? "",
-            content: content ?? "",
-          }))
+      tree && service
+        ? capture
+          ? capture.firstUser === undefined
+            ? []
+            : [{ role: "user", content: capture.firstUser }]
+          : service.getMessages().map(({ role, content }) => ({
+              role: role ?? "",
+              content: content ?? "",
+            }))
         : structuredClone(chatData.messages ?? []);
-    const snapshot: SaveChatInput = {
-      ...chatData,
-      chatId,
-      messages,
-      chatService: tree
-        ? { exportTree: () => tree, getMessages: () => messages }
-        : null,
-    };
-    return this.writeChat(chatId, () => this.saveChatSnapshot(snapshot));
+    return this.writeChat(chatId, () =>
+      this.saveChatSnapshot({
+        chatId,
+        title: chatData.title,
+        deferTitle: chatData.deferTitle === true,
+        metadata: chatData.metadata ?? {},
+        treeData: tree,
+        finalMessages: messages,
+        capture,
+        base,
+      }),
+    );
   }
 
-  private async saveChatSnapshot(chatData: SaveChatInput): Promise<string> {
-    const staged: string[] = [];
+  private async saveChatSnapshot({
+    chatId,
+    title,
+    deferTitle,
+    metadata,
+    treeData,
+    finalMessages,
+    capture,
+    base,
+  }: {
+    chatId: string;
+    title: string | undefined;
+    deferTitle: boolean;
+    metadata: Record<string, unknown>;
+    treeData: TreeData | null;
+    finalMessages: ChatMessage[];
+    capture: Capture | undefined;
+    base: WorkingTree | undefined;
+  }): Promise<string> {
+    const ids: string[] = [];
+    const trackChanges =
+      capture && (await this.storageProxy.chatSupportsChanges?.());
     try {
-      const {
-        chatId = this.generateChatId(),
-        chatService = null,
-        messages = [],
-        title,
-        isTemp = false,
-        metadata = {},
-      } = chatData;
-
-      // Don't save temporary chats
-      if (isTemp) {
-        Logger.log(
-          "ChatHistoryService",
-          "Skipping save for temporary chat:",
-          chatId,
-        );
-        return chatId;
-      }
-
-      let finalMessages: ChatMessage[] = [];
-      let treeData: TreeData | null = null;
-
-      // Handle tree structure
-      if (chatService) {
-        Logger.log("ChatHistoryService", "Saving chat with tree structure");
-        treeData = chatService.exportTree();
-        finalMessages = chatService.getMessages(); // For title generation and backward compatibility
-      } else {
-        // Backward compatibility: flat array
-        Logger.log(
-          "ChatHistoryService",
-          "Saving chat with flat messages (backward compatibility)",
-        );
-        finalMessages = messages;
-      }
-
       // Generate title if not provided AND not already in cache
       let finalTitle = title;
       const cachedChat = this.cache.chats.get(chatId);
@@ -238,19 +262,31 @@ export class ChatHistoryService {
         cachedChat.title !== "Untitled Chat"
       ) {
         finalTitle = cachedChat.title;
+      } else if (deferTitle) {
+        finalTitle = title || "Untitled Chat";
       } else if (!finalTitle || finalTitle === "Untitled Chat") {
         Logger.log("ChatHistoryService", "Generating title for chat:", chatId);
         finalTitle = await this._generateTitleFromMessages(finalMessages);
       }
 
+      const staged = { chat: chatId, operation: crypto.randomUUID(), ids };
       // Process and save media files (works with both tree nodes and flat messages)
-      const processedTree = treeData
-        ? await this._processTreeForSave(
-            treeData,
-            cachedChat?.chatService?.tree,
-            staged,
-          )
-        : null;
+      let processedTree = treeData;
+      let changedNodes: TreeNode[] | undefined;
+      if (capture?.changes && base && treeData) {
+        if (cachedChat !== base.record) throw new ChatConflict();
+        changedNodes = await this.applyChanges(
+          capture.changes,
+          base.nodes,
+          staged,
+        );
+      } else if (treeData) {
+        processedTree = await this._processTreeForSave(
+          treeData,
+          cachedChat?.chatService?.tree,
+          staged,
+        );
+      }
       const processedMessages = !treeData
         ? await this._processMessagesForSave(finalMessages, staged)
         : [];
@@ -259,17 +295,20 @@ export class ChatHistoryService {
       const chatRecord: ChatRecord = {
         chatId,
         title: finalTitle,
-        chatService: processedTree, // NEW: Store tree structure
-        messages: processedMessages, // DEPRECATED: For backward compatibility
-        messageCount: finalMessages.length,
+        chatService: processedTree,
+        messages: processedMessages,
+        messageCount: capture?.count ?? finalMessages.length,
         metadata: {
           ...metadata,
-          charCount: finalMessages.reduce(
-            (sum: number, msg: ChatMessage) => sum + (msg.content?.length || 0),
-            0,
-          ),
+          charCount:
+            capture?.characters ??
+            finalMessages.reduce(
+              (sum: number, msg: ChatMessage) =>
+                sum + (msg.content?.length || 0),
+              0,
+            ),
           hasTree: !!processedTree,
-          writeId: crypto.randomUUID(),
+          writeId: staged.operation,
         },
         createdAt: cachedChat?.createdAt ?? new Date().toISOString(),
         updatedAt: new Date().toISOString(),
@@ -277,23 +316,46 @@ export class ChatHistoryService {
 
       // Save to storage via proxy (works in both modes)
       // Once the write is dispatched a lost acknowledgment can hide a successful commit.
-      staged.length = 0;
       try {
-        const result = await this.storageProxy.chatSave(chatId, chatRecord);
+        const expected = cachedChat?.metadata?.writeId;
+        const result = await this.storageProxy.chatSave(
+          chatId,
+          chatRecord,
+          typeof expected === "string" ? expected : null,
+          changedNodes,
+        );
         if (result === false)
           throw new Error("Chat storage rejected the write");
       } catch (error) {
-        // A bridge can lose its reply after the storage transaction committed.
-        this.cache.chats.delete(chatId);
+        this.evict(chatId);
+        if (error instanceof ChatConflict) throw error;
+        // A lost reply can hide a committed write. Leave its files intact.
+        ids.length = 0;
         const latest = (await this.storageProxy
           .chatLoad(chatId)
           .catch(() => null)) as ChatRecord | null;
-        if (latest?.metadata?.writeId !== chatRecord.metadata.writeId)
+        if (latest?.metadata?.writeId !== chatRecord.metadata.writeId) {
+          // A failed draft must not turn the terminal save into a new-chat insert.
+          // Restore only the verified prior head, never another writer's revision.
+          if (
+            latest &&
+            cachedChat &&
+            latest.metadata?.writeId === cachedChat.metadata?.writeId
+          )
+            this.cache.chats.set(chatId, latest);
           throw error;
+        }
       }
 
-      // Cache it
       this.cache.chats.set(chatId, chatRecord);
+      if (capture && processedTree?.tree && trackChanges) {
+        const nodes =
+          changedNodes && base ? base.nodes : new Map<string, TreeNode>();
+        if (!changedNodes)
+          for (const node of chatNodes(chatRecord))
+            if (node.id) nodes.set(node.id, node);
+        this.working = { record: chatRecord, token: capture.token, nodes };
+      }
 
       Logger.log(
         "ChatHistoryService",
@@ -307,11 +369,42 @@ export class ChatHistoryService {
       return chatId;
     } catch (error) {
       await Promise.allSettled(
-        staged.map((id) => this.storageProxy.fileRemove(id)),
+        ids.map((id) => this.storageProxy.fileRemove(id)),
       );
       Logger.error("ChatHistoryService", "Failed to save chat:", error);
       throw error;
     }
+  }
+
+  // Mutate only the private working snapshot, inside the per-chat write queue.
+  // All media writes and link checks finish before previous node objects change.
+  private async applyChanges(
+    changes: NonNullable<Capture["changes"]>,
+    nodes: Map<string, TreeNode>,
+    staged: AttachmentBatch,
+  ) {
+    const additions = new Map<string, TreeNode>();
+    for (const { fields } of changes) {
+      const previous = nodes.get(fields.id);
+      await this._processNodeForSave(fields, previous, staged);
+      if (!previous) additions.set(fields.id, {});
+    }
+    const updates = changes.map(({ fields, children }) => ({
+      target: nodes.get(fields.id) ?? additions.get(fields.id)!,
+      fields,
+      branches: children.map((id) => {
+        const child = nodes.get(id) ?? additions.get(id);
+        if (!child) throw Error("Missing saved chat branch");
+        return child;
+      }),
+    }));
+    for (const [id, node] of additions) nodes.set(id, node);
+    for (const { target, fields, branches } of updates) {
+      for (const key of Object.keys(target))
+        Reflect.deleteProperty(target, key);
+      Object.assign(target, fields, { branches });
+    }
+    return updates.map(({ target }) => target);
   }
 
   /**
@@ -320,8 +413,8 @@ export class ChatHistoryService {
    */
   async _processTreeForSave(
     treeData: TreeData | null,
-    previous?: TreeNode,
-    staged: string[] = [],
+    previous: TreeNode | undefined,
+    staged: AttachmentBatch,
   ): Promise<TreeData | null> {
     if (!treeData || !treeData.tree) return null;
 
@@ -353,8 +446,8 @@ export class ChatHistoryService {
    */
   async _processNodeForSave(
     node: TreeNode,
-    previous?: TreeNode,
-    staged: string[] = [],
+    previous: TreeNode | undefined,
+    staged: AttachmentBatch,
   ): Promise<void> {
     // Edits append a new sibling with its own ID. Existing nodes keep their attachments.
     const saved = node.id && node.id === previous?.id ? previous : undefined;
@@ -375,9 +468,10 @@ export class ChatHistoryService {
             image,
             "image",
             `${node.id}_img_${result.imageFileIds.length}`,
+            staged,
           ),
         );
-        staged.push(result.imageFileIds[result.imageFileIds.length - 1]!);
+        staged.ids.push(result.imageFileIds[result.imageFileIds.length - 1]!);
       }
       delete result.images;
     }
@@ -389,9 +483,10 @@ export class ChatHistoryService {
             audio,
             "audio",
             `${node.id}_audio_${result.audioFileIds.length}`,
+            staged,
           ),
         );
-        staged.push(result.audioFileIds[result.audioFileIds.length - 1]!);
+        staged.ids.push(result.audioFileIds[result.audioFileIds.length - 1]!);
       }
       delete result.audios;
     }
@@ -399,7 +494,7 @@ export class ChatHistoryService {
 
   async _processMessagesForSave(
     messages: ChatMessage[],
-    staged: string[] = [],
+    staged: AttachmentBatch,
   ): Promise<ChatMessage[]> {
     for (const message of messages) {
       await this._processNodeForSave(message, undefined, staged);
@@ -415,6 +510,7 @@ export class ChatHistoryService {
     dataUrl: string | Blob,
     type: "image" | "audio",
     fileId: string,
+    { chat, operation }: AttachmentWrite,
   ): Promise<string> {
     try {
       // Convert data URL to blob if needed
@@ -433,7 +529,8 @@ export class ChatHistoryService {
           size: typeof data === "string" ? data.length : data.size,
           savedAt: new Date().toISOString(),
         },
-        type, // category
+        type,
+        { chat, operation },
       );
 
       if (stored === false)
@@ -461,7 +558,6 @@ export class ChatHistoryService {
    * @returns {Promise<Object>} chat data with tree/messages and media restored
    */
   async loadChat(chatId: string): Promise<ChatRecord> {
-    await this.saves.get(chatId);
     try {
       await this.saves.get(chatId);
       // Check cache first
@@ -685,21 +781,28 @@ export class ChatHistoryService {
         throw new Error(`Chat not found: ${chatId}`);
       }
 
+      const cached = this.cache.chats.get(chatId);
+      if (cached && cached.metadata?.writeId !== chatData.metadata?.writeId) {
+        this.evict(chatId);
+        throw new ChatConflict();
+      }
       // Update title
       chatData.title = newTitle.trim().substring(0, 100); // Limit to 100 chars
       chatData.updatedAt = new Date().toISOString();
 
       // Save back to storage
-      await this.storageProxy.chatSave(chatId, chatData);
+      const previous = chatData.metadata?.writeId;
+      chatData.metadata = {
+        ...chatData.metadata,
+        writeId: crypto.randomUUID(),
+      };
+      await this.storageProxy.chatSave(
+        chatId,
+        chatData,
+        typeof previous === "string" ? previous : null,
+      );
 
-      // Update cache
-      if (this.cache.chats.has(chatId)) {
-        const cached = this.cache.chats.get(chatId);
-        if (cached) {
-          cached.title = chatData.title;
-          cached.updatedAt = chatData.updatedAt;
-        }
-      }
+      this.cache.chats.set(chatId, chatData);
 
       Logger.log("ChatHistoryService", "Chat title updated:", chatId, newTitle);
     } catch (error) {
@@ -737,7 +840,12 @@ export class ChatHistoryService {
 
   private async deleteChatRecord(chatId: string): Promise<void> {
     try {
-      // Load chat to get file references via proxy
+      if (await this.storageProxy.chatOwnsAttachments?.()) {
+        await this.storageProxy.chatRemove(chatId);
+        this.evict(chatId);
+        return;
+      }
+      // Stores without an ownership index still need to check shared media.
       const chatData = (await this.storageProxy.chatLoad(
         chatId,
       )) as ChatRecord | null;
@@ -754,27 +862,48 @@ export class ChatHistoryService {
         }
       }
       await this.storageProxy.chatRemove(chatId);
-      for (const id of removable) {
-        try {
-          await this.storageProxy.fileRemove(id);
-        } catch (error) {
-          Logger.warn(
-            "ChatHistoryService",
-            "Failed to remove attachment",
-            id,
-            error,
-          );
-        }
-      }
+      await this.removeMedia(removable);
 
       // Remove from cache
-      this.cache.chats.delete(chatId);
+      this.evict(chatId);
 
       Logger.log("ChatHistoryService", "Chat deleted:", chatId);
     } catch (error) {
       Logger.error("ChatHistoryService", "Failed to delete chat:", error);
       throw error;
     }
+  }
+
+  private async removeMedia(ids: Set<string>) {
+    for (const id of ids) {
+      try {
+        await this.storageProxy.fileRemove(id);
+      } catch (error) {
+        Logger.warn(
+          "ChatHistoryService",
+          "Failed to remove attachment",
+          id,
+          error,
+        );
+      }
+    }
+  }
+
+  async getHistoryPage(limit: number, offset = 0) {
+    const page = await this.storageProxy.chatHistoryPage?.(limit, offset);
+    return (
+      (page as
+        | Pick<
+            ChatRecord,
+            | "chatId"
+            | "title"
+            | "messageCount"
+            | "createdAt"
+            | "updatedAt"
+            | "metadata"
+          >[]
+        | undefined) ?? this.getAllChats(limit, offset)
+    );
   }
 
   /**
@@ -938,7 +1067,10 @@ User message: "${firstUserMsg.content}"
             "ChatHistoryService",
             "Sending prompt to AIService for title generation",
           );
-          const response = await this.aiService.sendMessage(
+          const ai =
+            this.aiService ??
+            (await import("../proxies/AIServiceProxy")).default;
+          const response = await ai.sendMessage(
             [{ role: "user", content: prompt }],
             null,
             { disableRouting: true },
@@ -1010,17 +1142,27 @@ User message: "${firstUserMsg.content}"
   }
 
   /**
-   * Clear all chats and media files
+   * Clear all chats and their attachments
    * Warning: This is destructive and cannot be undone
    */
   async clearAll(): Promise<void> {
     try {
       Logger.warn(
         "ChatHistoryService",
-        "Clearing all chats and media files...",
+        "Clearing all chats and their attachments...",
       );
+      const removable = new Set<string>();
+      if (!(await this.storageProxy.chatOwnsAttachments?.())) {
+        const records = (await this.storageProxy.chatGetAll()) as Record<
+          string,
+          ChatRecord
+        >;
+        for (const record of Object.values(records))
+          for (const id of mediaIds(record)) removable.add(id);
+      }
       await this.storageProxy.chatClear();
-      await this.storageProxy.filesClear();
+      await this.removeMedia(removable);
+      this.working = undefined;
       this.cache.chats.clear();
       Logger.log("ChatHistoryService", "All chats cleared");
     } catch (error) {
@@ -1033,6 +1175,7 @@ User message: "${firstUserMsg.content}"
    * Clear cache (for memory management)
    */
   clearCache() {
+    this.working = undefined;
     this.cache.chats.clear();
   }
 }
